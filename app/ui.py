@@ -8,6 +8,7 @@ import hashlib
 import html
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -36,6 +37,19 @@ from app.proof import not_on_artwork, panels_from_model, row_shapes  # noqa: E40
 
 st.set_page_config(page_title="Artwork Change Brief", page_icon="📦", layout="wide",
                    initial_sidebar_state="expanded")
+
+
+def _secrets_to_env() -> None:
+    """Streamlit Cloud: copy the API key / model from st.secrets into the environment app.llm reads."""
+    try:
+        for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ESKO_LLM_MODEL"):
+            if not os.environ.get(k) and k in st.secrets:
+                os.environ[k] = str(st.secrets[k])
+    except Exception:  # no secrets file locally
+        pass
+
+
+_secrets_to_env()
 
 SAMPLE_PDF = ROOT / "inputs" / "artwork.pdf"
 SAMPLE_EMAIL = ROOT / "inputs" / "email.txt"

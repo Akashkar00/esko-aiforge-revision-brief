@@ -1,0 +1,50 @@
+{
+  "changes": [
+    {
+      "element": "Net quantity",
+      "action": "replace",
+      "current_value_hint": "480 g",
+      "new_value": "600 g",
+      "source_quote": "moving Berry Crunch from 480 g to 600 g",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: oil",
+      "action": "replace",
+      "current_value_hint": null,
+      "new_value": "sunflower oil",
+      "source_quote": "the oil is now sunflower oil only",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: sweetener",
+      "action": "replace",
+      "current_value_hint": "honey",
+      "new_value": "date syrup",
+      "source_quote": "replacing the honey with date syrup",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Marketing copy",
+      "action": "replace",
+      "current_value_hint": "Start tapping, swishing & shaking your tail fins!",
+      "new_value": "Berry good mornings start with a splash of crunch",
+      "source_quote": "remove the line \"Start tapping, swishing & shaking your tail fins!\" as marketing is replacing it with new copy “Berry good mornings start with a splash of crunch”",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Barcode",
+      "action": "hold",
+      "current_value_hint": null,
+      "new_value": null,
+      "source_quote": "leave that empty for now",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

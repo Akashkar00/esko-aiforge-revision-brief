@@ -1,1 +1,1 @@
-Download the two sample files from the challenge page (Helpful Resources) into this folder as artwork.pdf and content_sheet.xlsx.
+Sample inputs from the challenge page (Helpful Resources): `artwork.pdf` (Esko DeskPack carton), `content_sheet.xlsx` (spec) and `email.txt` (change request). `artwork_preview.png` is a render of the PDF used on the landing page.
