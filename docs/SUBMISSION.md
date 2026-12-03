@@ -21,7 +21,7 @@ A packaging change request usually arrives as a short email: "480 g to 600 g, su
 ## Results on the sample (Dancing Fish Berry Crunch, 480 g to 600 g)
 - 5 requested changes found; 12 more derived, for example: net quantity belongs on the front panel bottom 30 % at 3/16 in minimum (21 CFR 101.7), servings 7 or 10 depending on serving size (101.9, 101.12), added sugars and the NO ADDED SUGAR badge (101.9(c)(6)(iii), 101.60(c)(2)), organic status of the new ingredients (7 CFR 205), carton capacity, and 12 content-sheet fields to update.
 - 8 conflicts raised as questions (barcode HOLD, honey 9 % vs 1 %, vegetarian vs vegan, NO ADDED SUGAR vs sugar ingredients and others); 7 pre-existing issues noted but not changed (for example 8 x 85 g = 680 g not 480 g, cholesterol in a vegan product, a hidden nutrition table under the US panel); 11 questions; 19 elements on a do-not-change list.
-- Eval against an answer key written before the code: 36/36 (explicit 5/5, derived 11/11, conflicts 4/4, keep 11/11, noticed 5/5). A junk keyword-dump brief scores 1/36 (3 %) under the same matcher. Two alternative change requests (750 g with coconut sugar removed and "keep the barcode"; sunflower seeds to pumpkin seeds) pass all checks with no sample values leaking. 79 unit tests pass.
+- Eval against an answer key written before the code: 36/36 (explicit 5/5, derived 11/11, conflicts 4/4, keep 11/11, noticed 5/5). A junk keyword-dump brief scores 1/36 (3 %) under the same matcher. Two alternative change requests (750 g with coconut sugar removed and "keep the barcode"; sunflower seeds to pumpkin seeds) pass all checks with no sample values leaking. 84 unit tests pass.
 
 ## What makes it trustworthy
 - Verified quotes and value grounding against the email.
