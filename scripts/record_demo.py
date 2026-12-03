@@ -2,8 +2,7 @@
 
 Usage:
   uv run streamlit run app/ui.py --server.port 8502 --server.headless true   # in another shell
-  uv run --with playwright python scripts/record_demo.py [--url http://localhost:8502] [--voice]
-  (--voice: use your own narration from scripts/record_narration.py)
+  uv run --with playwright python scripts/record_demo.py [--url http://localhost:8502]
 Needs: macOS `say` (narration), ffmpeg. Writes outputs/demo/demo.mp4.
 
 Frames come from Chrome's screencast (JPEG q=92) with their own timestamps; each beat's
@@ -27,7 +26,7 @@ OUT = ROOT / "outputs" / "demo"
 FRAMES = OUT / "frames"
 AUDIO = OUT / "audio"
 W, H = 1920, 1080
-GAP = 0.3  # silence after each narration clip
+GAP = 0.45  # silence after each narration clip
 N_ROWS = 17  # rows in the sample brief
 
 CSS = """
@@ -46,20 +45,9 @@ CSS = """
 """
 
 
-NARRATION = OUT / "narration.json"
-
-
-def clip(key: str) -> Path:
-    """The narration clip for a beat: <key>.wav (own voice) or <key>.aiff (macOS say)."""
-    for ext in ("wav", "aiff"):
-        if (AUDIO / f"{key}.{ext}").exists():
-            return AUDIO / f"{key}.{ext}"
-    raise FileNotFoundError(f"no narration clip for {key} in {AUDIO}")
-
-
 def say_len(key: str) -> float:
     return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                          "-of", "csv=p=0", str(clip(key))]))
+                                          "-of", "csv=p=0", str(AUDIO / f"{key}.aiff")]))
 
 
 class Rec:
@@ -161,7 +149,7 @@ class Rec:
 
 
 async def run(url: str):
-    narration = dict(json.load(open(NARRATION)))
+    narration = dict(json.load(open(OUT / "narration.json")))
     FRAMES.mkdir(parents=True, exist_ok=True)
     for f in FRAMES.glob("*.jpg"):
         f.unlink()
@@ -332,7 +320,7 @@ def assemble():
 
     inputs, filt = [], []
     for n, (key, ts) in enumerate(beats):
-        inputs += ["-i", str(clip(key))]
+        inputs += ["-i", str(AUDIO / f"{key}.aiff")]
         ms = int((ts - t0) * 1000)
         filt.append(f"[{n + 1}:a]aresample=48000,adelay={ms}|{ms}[a{n}]")
     mix = "".join(f"[a{n}]" for n in range(len(beats)))
@@ -353,17 +341,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8502")
     ap.add_argument("--assemble-only", action="store_true")
-    ap.add_argument("--voice", action="store_true",
-                    help="use your own takes (outputs/demo/audio_voice, narration_voice.json) instead of macOS say")
-    ap.add_argument("--audio-dir", help="folder with <beat>.wav/.aiff clips (overrides --voice)")
-    ap.add_argument("--narration", help="captions JSON [[beat, text], ...] (overrides --voice)")
     a = ap.parse_args()
-    if a.voice:
-        AUDIO, NARRATION = OUT / "audio_voice", OUT / "narration_voice.json"
-    if a.audio_dir:
-        AUDIO = Path(a.audio_dir)
-    if a.narration:
-        NARRATION = Path(a.narration)
     if a.assemble_only:
         assemble()
     else:
