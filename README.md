@@ -4,7 +4,7 @@ Turns a packaging change-request email and the carton's artwork PDF into a verif
 
 Built for the Esko AIForge hackathon, Problem 1. Sample: Dancing Fish "Berry Crunch" granola, 480 g to 600 g.
 
-**Live demo:** https://esko-artwork-change-brief.streamlit.app (Streamlit Community Cloud, live Gemini). Leave "Use sample" on and click **Analyze**. The app may take about 30 s to wake if it has been idle.
+**Live demo:** https://esko-artwork-change-brief.streamlit.app (Streamlit Community Cloud, live Gemini). Leave "Use sample" on and click **Analyze**. Demo video (1:49): [docs/demo.mp4](docs/demo.mp4). The app may take about 30 s to wake if it has been idle.
 
 ![Architecture](docs/architecture.png)
 
@@ -81,6 +81,7 @@ uv run pytest -q                               # tests (about 90 s)
 uv run python evals/run_eval.py                # eval vs answer key (+ junk self-test, alt cases)
 uv run python evals/alt_cases.py               # alt cases only
 uv run python docs/make_diagram.py             # regenerate docs/architecture.png
+uv run --with playwright python scripts/record_demo.py   # re-record docs/demo.mp4 (app on :8502, macOS say, ffmpeg)
 ```
 
 In the UI: leave "Use sample" on, click **Analyze**, then work through the tabs 1 Email to changes, 2 Questions, 3 Revision brief, 4 Export.
