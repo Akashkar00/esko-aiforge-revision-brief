@@ -246,7 +246,8 @@ _NEGATION = re.compile(r"\b(?:do\s+not|don'?t|never|not|no\s+longer|shouldn'?t|s
 _CHANGE_VERB = re.compile(
     r"\b(?:switch(?:es|ed|ing)?|chang(?:e|es|ed|ing)|drop(?:s|ped|ping)?|remov(?:e|es|ed|ing)|"
     r"add(?:s|ed|ing)?|keep(?:s|ing)?|updat(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|"
-    r"mov(?:e|es|ed|ing)|increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing))\b", re.I)
+    r"mov(?:e|es|ed|ing)|increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|"
+    r"swap(?:s|ped|ping)?|says?)\b", re.I)
 
 
 def _cap(s: str) -> str:
@@ -319,6 +320,18 @@ def _rules_extract(email_text: str) -> EmailExtraction:
             new_value=m.group(1).strip(), source_quote=m.group(0), confidence=0.8,
             notes="Pack size change; current value not in the email, resolve from artwork.")
 
+    # 1c. "the new pack is 1 kg" / "net weight will be 750g" (net quantity; "is now" is rule 2)
+    for m in re.finditer(
+            rf"\b(?:new\s+)?(?:pack(?:\s+size)?|net\s+(?:weight|quantity|contents?)|weight)\s+"
+            rf"(?:is|will\s+be|becomes)\s+(?!now\b)({_AMT})", email_text, re.I):
+        if any(a <= m.start() < b for a, b in consumed):
+            continue
+        if not take(m.start(), m.end()):
+            continue
+        add(m.start(), element="Net quantity", action="replace", current_value_hint=None,
+            new_value=m.group(1).strip(), source_quote=m.group(0), confidence=0.75,
+            notes="Pack size change; current value not in the email, resolve from artwork.")
+
     # 2. "the X is now Y [only]"  (X must be an attribute / ingredient-like noun)
     for m in re.finditer(
             r"\bthe\s+([a-z][a-z ]{1,30}?)\s+is\s+now\s+([^.,;:!?\n]+?)(?:\s+only)?(?=[.,;:!?\n]|$)",
@@ -335,7 +348,7 @@ def _rules_extract(email_text: str) -> EmailExtraction:
                 notes="Pack size change; current value not in the email, resolve from artwork.")
             continue
         elem = _ingredient_element(thing)
-        hint = "oil (current blend)" if thing.strip().lower() == "oil" else thing.strip().lower()
+        hint = thing.strip().lower()
         add(m.start(), element=elem, action="replace", current_value_hint=hint,
             new_value=_cap(new), source_quote=m.group(0), confidence=0.75,
             notes="Current exact wording is not in the email; resolve from artwork.")
@@ -409,7 +422,7 @@ def _rules_extract(email_text: str) -> EmailExtraction:
     for m in _CHANGE_VERB.finditer(masked):
         if any(a <= m.start() < b for a, b in consumed):
             continue
-        lo = max(email_text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+        lo = max(masked.rfind(c, 0, m.start()) for c in ".!?\n") + 1
         hi_m = re.search(r"[.!?](?:\s|$)|\n", masked[m.end():])
         hi = m.end() + hi_m.end() if hi_m else len(email_text)
         sent = " ".join(email_text[lo:hi].split())
