@@ -1,0 +1,900 @@
+"""Artwork parser: Esko DeskPack PDF -> ArtworkModel (Phase 1a).
+
+Geometry is deterministic (PyMuPDF text trace + vector drawings); nothing here calls an LLM.
+
+Pipeline
+  1. page.get_texttrace() -> spans. Non-print layers ("Dimensions and text") are kept only as
+     panel-name guide labels. Duplicate glyph/stroke copies are dropped.
+  2. Spans with the same content-stream seqno are one "text unit" (a text object).
+     Curved text (one glyph per span) becomes one unit / one line.
+  3. Units are grouped into semantic elements (US Nutrition Facts panel, FOP icon pills,
+     everything else one element per text object). Roles are keyword heuristics.
+  4. Occlusion: a unit fully inside a later-painted opaque rectangular fill is occluded.
+  5. Panels come from the 'Artwork panel' layer (connected line segments) and are named from the
+     guide labels / position.
+  6. Barcode (layer 'UPC A'), logos (clusters of DESIGN vector drawings) and image placements.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pymupdf
+from rapidfuzz import fuzz
+
+from app.models_artwork import ArtworkElement, ArtworkLine, ArtworkModel, BBox, Panel
+
+DESIGN_LAYER = "DESIGN"
+PANEL_LAYER = "Artwork panel"
+BARCODE_LAYER = "UPC A"
+GUIDE_LAYER = "Dimensions and text"
+
+# Layers that never print (dieline / guide / structural). Used only when the PDF has no layer
+# named exactly "DESIGN": then every span NOT on one of these (or with no layer at all) is treated
+# as printable. Matched case-insensitively as whole words / exact names.
+_NON_PRINT_RE = re.compile(
+    r"\b(guides?|dimensions?( and text)?|cut|crease|glue|3d assist|bleed|coating|artwork panel|"
+    r"dieline|die line|fold|varnish)\b|^other$", re.I)
+
+
+def _non_print(layer: str | None) -> bool:
+    return bool(_NON_PRINT_RE.search((layer or "").strip()))
+
+
+def _is_guide(layer: str | None) -> bool:
+    return (layer or "").strip().lower() == GUIDE_LAYER.lower() or "guide" in (layer or "").lower()
+
+
+# SAMPLE-SPECIFIC product strings used by the role heuristics (Dancing Fish "Granola Berry Crunch").
+# Everything else in _role is generic; extend/replace this dict for another product.
+PRODUCT_CONFIG = {
+    "tagline_contains": ["packed with goodness"],
+    "tagline_exact": ["high-grain"],
+    "brand_prefix": "granola",  # prefix of brand / product-name wordmark (big -> product_name)
+    "product_name_exact": ["berry crunch"],
+}
+
+
+# --------------------------------------------------------------------------- helpers
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _bb(r: pymupdf.Rect | tuple) -> BBox:
+    r = pymupdf.Rect(r)
+    return (round(r.x0, 2), round(r.y0, 2), round(r.x1, 2), round(r.y1, 2))
+
+
+def _union(rects) -> pymupdf.Rect:
+    """Bounding box of rects, including degenerate (zero-width/height) ones, which Rect.__or__ drops."""
+    rs = [pymupdf.Rect(r) for r in rects]
+    if not rs:
+        return pymupdf.Rect()
+    return pymupdf.Rect(min(r.x0 for r in rs), min(r.y0 for r in rs),
+                        max(r.x1 for r in rs), max(r.y1 for r in rs))
+
+
+def _center(r) -> tuple[float, float]:
+    r = pymupdf.Rect(r)
+    return ((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+
+
+# --------------------------------------------------------------------------- text units
+@dataclass
+class _Glyph:
+    ch: str
+    bbox: pymupdf.Rect
+    oy: float  # origin y (baseline)
+
+
+@dataclass
+class _Span:
+    text: str
+    font: str
+    size: float
+    bbox: pymupdf.Rect
+    seqno: int
+    layer: str
+    horizontal: bool
+    glyphs: list[_Glyph]
+
+
+@dataclass
+class _Unit:
+    """All spans painted by one text object (same seqno)."""
+
+    seqno: int
+    spans: list[_Span] = field(default_factory=list)
+    lines: list[tuple[str, pymupdf.Rect]] = field(default_factory=list)  # (text, bbox)
+
+    @property
+    def bbox(self) -> pymupdf.Rect:
+        return _union(s.bbox for s in self.spans)
+
+    @property
+    def text(self) -> str:
+        return _norm(" ".join(t for t, _ in self.lines))
+
+    @property
+    def main(self) -> _Span:  # dominant span (most characters) -> font/size of the unit
+        return max(self.spans, key=lambda s: len(s.text))
+
+
+def _read_spans(page: pymupdf.Page) -> list[_Span]:
+    """Spans from the text trace with exact duplicates (fill + stroke copies) removed."""
+    seen: set[tuple] = set()
+    spans: list[_Span] = []
+    for t in page.get_texttrace():
+        if t.get("type") == 3 or t.get("opacity") == 0:  # invisible text render mode / zero opacity
+            continue
+        glyphs = [
+            _Glyph(chr(c[0]), pymupdf.Rect(c[3]), c[2][1]) for c in t["chars"]
+        ]
+        text = "".join(g.ch for g in glyphs)
+        key = (t["layer"], text, tuple(round(v) for v in t["bbox"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        d = t.get("dir", (1, 0))
+        spans.append(
+            _Span(
+                text=text, font=t["font"], size=float(t["size"]), bbox=pymupdf.Rect(t["bbox"]),
+                seqno=int(t["seqno"]), layer=t["layer"] or "", horizontal=abs(d[1]) < 0.05,
+                glyphs=glyphs,
+            )
+        )
+    return spans
+
+
+def _build_units(spans: list[_Span]) -> list[_Unit]:
+    units: dict[int, _Unit] = {}
+    for s in spans:
+        units.setdefault(s.seqno, _Unit(s.seqno)).spans.append(s)
+    out = []
+    for u in units.values():
+        u.lines = _unit_lines(u)
+        if u.text:
+            out.append(u)
+    return out
+
+
+def _unit_lines(u: _Unit) -> list[tuple[str, pymupdf.Rect]]:
+    """Split a unit into printed lines.
+
+    Curved / rotated text (one glyph per span, or non-horizontal) is a single line, because its
+    glyph baselines drift. Otherwise a new line starts when the baseline jumps by > 0.5 * size.
+    """
+    glyphs = [g for s in u.spans for g in s.glyphs]
+    curved = all(len(s.glyphs) == 1 for s in u.spans) or not all(s.horizontal for s in u.spans)
+    if curved:
+        txt = _norm("".join(g.ch for g in glyphs))
+        return [(txt, _union(g.bbox for g in glyphs))] if txt else []
+    size = u.main.size
+    groups: list[list[_Glyph]] = []
+    for g in glyphs:
+        if groups and abs(g.oy - groups[-1][-1].oy) <= 0.5 * size:
+            groups[-1].append(g)
+        else:
+            groups.append([g])
+    lines = []
+    for grp in groups:
+        txt = _norm("".join(g.ch for g in grp))
+        if txt:
+            vis = [g.bbox for g in grp if g.ch.strip()] or [g.bbox for g in grp]
+            lines.append((txt, _union(vis)))
+    return lines
+
+
+def _join_pieces(pieces: list[tuple[str, pymupdf.Rect, float]]) -> str:
+    """Join text fragments on one row; insert a space only where there is a visual gap."""
+    out = ""
+    prev: pymupdf.Rect | None = None
+    for text, bb, size in pieces:
+        if prev is not None and bb.x0 - prev.x1 > 0.15 * size and not out.endswith(" "):
+            out += " "
+        out += text
+        prev = bb
+    return _norm(out)
+
+
+# --------------------------------------------------------------------------- drawings / occlusion
+@dataclass
+class _Opaque:
+    seqno: int
+    rect: pymupdf.Rect
+
+
+def _is_rect_like(d: dict) -> bool:
+    """True if the drawing is an axis-aligned rectangle (so its bbox is fully painted)."""
+    items = d["items"]
+    if len(items) == 1 and items[0][0] in ("re", "qu"):
+        return True
+    if not items or any(i[0] != "l" for i in items) or len(items) < 4:
+        return False
+    return all(
+        abs(i[1].x - i[2].x) < 0.05 or abs(i[1].y - i[2].y) < 0.05 for i in items
+    )
+
+
+def _opaque_fills(drawings: list[dict]) -> list[_Opaque]:
+    out = []
+    for d in drawings:
+        if d.get("fill") is None:  # caller passes printable-layer drawings only
+            continue
+        fo = d.get("fill_opacity")
+        if fo is not None and fo < 0.99:
+            continue
+        if d["rect"].width < 2 or d["rect"].height < 2 or not _is_rect_like(d):
+            continue
+        out.append(_Opaque(int(d["seqno"]), pymupdf.Rect(d["rect"])))
+    return out
+
+
+def _occluder(u: _Unit, opaques: list[_Opaque]) -> _Opaque | None:
+    bb = u.bbox
+    # tiny tolerance for float noise in glyph boxes
+    for o in sorted(opaques, key=lambda o: o.rect.get_area()):
+        if o.seqno > u.seqno and (o.rect + (-0.5, -0.5, 0.5, 0.5)).contains(bb):
+            return o
+    return None
+
+
+# --------------------------------------------------------------------------- panels
+def _derive_panels(page: pymupdf.Page, drawings: list[dict], guides: list[_Unit],
+                   warnings: list[str] | None = None) -> list[Panel]:
+    """Panels = connected components of 'Artwork panel' line segments, named from guide labels.
+
+    Fallbacks (recorded in `warnings`): no 'Artwork panel' layer -> one whole-page panel "Page";
+    no reference (labelled main) panel -> "Panel {i} (unlabelled)", none flagged PDP.
+    """
+    warnings = warnings if warnings is not None else []
+
+    def whole_page(reason: str) -> list[Panel]:
+        warnings.append(f"{reason}: using the whole page as a single panel \"Page\"")
+        return [Panel(name="Page", bbox=_bb(page.rect), is_pdp=False)]
+
+    segs = [d for d in drawings if d.get("layer") == PANEL_LAYER and d.get("items")]
+    if not segs:
+        return whole_page(f"No '{PANEL_LAYER}' layer found")
+    pts: list[list[pymupdf.Point]] = []  # endpoints per segment
+    nonrect = []
+    for d in segs:
+        ep = []
+        flag = False
+        for it in d["items"]:
+            ep += [it[1], it[-1] if it[0] != "c" else it[4]]
+            if it[0] == "c":
+                flag = True
+            elif it[0] == "l" and abs(it[1].x - it[2].x) > 0.5 and abs(it[1].y - it[2].y) > 0.5:
+                flag = True
+        pts.append(ep)
+        nonrect.append(flag)
+    par = list(range(len(segs)))
+
+    def find(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            if any(abs(a.x - b.x) < 1.5 and abs(a.y - b.y) < 1.5 for a in pts[i] for b in pts[j]):
+                par[find(i)] = find(j)
+    comps: dict[int, list[int]] = {}
+    for i in range(len(segs)):
+        comps.setdefault(find(i), []).append(i)
+
+    raw = []  # (bbox, irregular)
+    for idx in comps.values():
+        r = _union(segs[i]["rect"] for i in idx)
+        if r.width < 40 or r.height < 40:  # ignore slivers
+            continue
+        raw.append((r, any(nonrect[i] for i in idx), any(segs[i]["items"][0][0] == "c" for i in idx)))
+    if not raw:
+        return whole_page(f"'{PANEL_LAYER}' layer has no panel-sized outlines")
+
+    labels = [(u.text, _center(u.bbox)) for u in guides]
+    pdp_lbl = next((c for t, c in labels if "principal display" in t.lower()), None)
+    pdp_rect = next((r for r, _, _ in raw if pdp_lbl and r.contains(pymupdf.Point(pdp_lbl))), None)
+    main_cy = _center(pdp_rect)[1] if pdp_rect else None
+    names = {"back": "Back panel", "right": "Right side panel", "left": "Left side panel",
+             "front": "Front panel (PDP)"}
+
+    main: list[tuple[pymupdf.Rect, str, str]] = []  # rect, name, short
+    for r, _, _ in raw:
+        if main_cy is None or abs(_center(r)[1] - main_cy) > 20 or r.height < 100:
+            continue
+        for t, c in labels:
+            m = re.fullmatch(r"(back|right|left|front) panel", t.strip().lower())
+            if m and r.contains(pymupdf.Point(c)):
+                k = m.group(1)
+                main.append((r, names[k], {"right": "right side", "left": "left side"}.get(k, k)))
+                break
+    main_rects = {id(m[0]) for m in main}
+
+    if not main:  # no guide labels to anchor names -> positional, honest names, no PDP guess
+        raw.sort(key=lambda t: (round(t[0].y0 / 20), t[0].x0))
+        warnings.append("No labelled reference panel (e.g. 'Principal Display Panel' / 'Back panel' "
+                        "guide text) found: panels are unlabelled and none is marked as the PDP")
+        return [Panel(name=f"Panel {i} (unlabelled)", bbox=_bb(r), is_pdp=False)
+                for i, (r, _, _) in enumerate(raw, 1)]
+
+    panels: list[Panel] = []
+    for r, m_name, _ in main:
+        panels.append(Panel(name=m_name, bbox=_bb(r), is_pdp="PDP" in m_name))
+    for r, irregular, curved in raw:
+        if id(r) in main_rects or any(r == m[0] for m in main):
+            continue
+        # which main panel does it sit above/below? (largest x-overlap)
+        best = max(main, key=lambda m: max(0.0, min(r.x1, m[0].x1) - max(r.x0, m[0].x0)))
+        short = best[2]
+        above = main_cy is not None and _center(r)[1] < main_cy
+        if above:
+            kind = "Top tuck flap" if curved else ("Top flap" if irregular else "Top panel")
+        else:
+            kind = "Bottom panel"
+        panels.append(Panel(name=f"{kind} {'above' if above else 'below'} {short}", bbox=_bb(r)))
+    panels.sort(key=lambda p: (round(p.bbox[1] / 20), p.bbox[0]))
+    return panels
+
+
+def panel_of(bbox: BBox | pymupdf.Rect, panels: list[Panel]) -> str:
+    """Name of the panel containing the bbox centre (smallest wins); nearest panel otherwise."""
+    cx, cy = _center(bbox)
+    hits = [p for p in panels if p.bbox[0] <= cx <= p.bbox[2] and p.bbox[1] <= cy <= p.bbox[3]]
+    if hits:
+        return min(hits, key=lambda p: (p.bbox[2] - p.bbox[0]) * (p.bbox[3] - p.bbox[1])).name
+
+    def dist(p: Panel) -> float:
+        dx = max(p.bbox[0] - cx, 0, cx - p.bbox[2])
+        dy = max(p.bbox[1] - cy, 0, cy - p.bbox[3])
+        return (dx * dx + dy * dy) ** 0.5
+
+    if not panels:
+        return "Unknown"
+    near = min(panels, key=dist)
+    return near.name if dist(near) <= 40 else "Off-panel (bleed/slug)"
+
+
+# --------------------------------------------------------------------------- roles
+_BADGE_RE = re.compile(r"^(no added sugar|oven baked|gmo free|non[- ]?gmo|gluten[- ]free|"
+                       r"vegan|organic|kosher|high[- ]protein|low sugar)$", re.I)
+# net quantity: only for short standalone units ("480g", "Net Wt. 16 oz")
+_QTY_RE = re.compile(r"(?i)^(net\s*(wt|weight|contents?)\.?\s*)?[\d.]+\s?(g|kg|oz|lb)s?\b")
+_QTY_MAX_LEN = 24
+
+
+def _role(u_text: str, font: str, size: float) -> str:
+    t, low = u_text.strip(), u_text.strip().lower()
+    cfg = PRODUCT_CONFIG
+    if low.startswith("ingredients"):
+        return "ingredients"
+    if low.startswith("allergen"):
+        return "allergen"
+    if low.startswith("dietary information"):
+        return "dietary"
+    if _QTY_RE.match(t) and len(t) <= _QTY_MAX_LEN:
+        return "net_quantity"
+    if _BADGE_RE.match(t.replace("  ", " ")) and size < 14:
+        return "claim_badge"
+    if any(k in low for k in cfg["tagline_contains"]) or low in cfg["tagline_exact"]:
+        return "tagline"
+    if cfg["brand_prefix"] and low.startswith(cfg["brand_prefix"]):
+        return "product_name" if size >= 30 else "brand"
+    if low in cfg["product_name_exact"]:
+        return "product_name"
+    if low.startswith("produced by"):
+        return "producer"
+    if any(k in low for k in ("store in", "keep pack", "best before")):
+        return "storage"
+    if "certified organic" in low or "certified vegan" in low:
+        return "certification"
+    if size >= 12 and len(t.split()) >= 3 and t[-1] in "!.":
+        return "marketing_copy"
+    return "other"
+
+
+# --------------------------------------------------------------------------- core parse
+def _fop_rows(units: list[_Unit]) -> list[tuple[str, pymupdf.Rect]]:
+    """Front-of-pack %RI icon rows: tokens -> one line per icon pill (gap-based row split)."""
+    units = sorted(units, key=lambda u: (u.bbox.y0, u.bbox.x0))
+    rows: list[list[_Unit]] = []
+    for u in units:
+        if rows and u.bbox.y0 - max(x.bbox.y1 for x in rows[-1]) <= 5:
+            rows[-1].append(u)
+        else:
+            rows.append([u])
+    out = []
+    for row in rows:
+        # value tokens in paint order, then the %RI figure(s)
+        row.sort(key=lambda u: (u.text.strip().endswith("%"), u.seqno))
+        txt = _join_row_tokens(row)
+        out.append((txt, _union(u.bbox for u in row)))
+    return out
+
+
+def _join_row_tokens(row: list[_Unit]) -> str:
+    out, prev = "", None
+    for u in row:
+        pct = u.text.strip().endswith("%")
+        t = u.text
+        touching = abs(u.bbox.y0 - prev.y0) <= 1.5 and u.bbox.x0 - prev.x1 <= 0.15 * u.main.size \
+            if prev is not None else False
+        if prev is not None and (pct or not touching):
+            if not out.endswith(" "):
+                out += " "
+        out += t
+        prev = u.bbox
+    return _norm(out)
+
+
+_FOP_TOKEN = re.compile(
+    r"^(calories|fat|saturates|sugars|salt|kj|kcal|g|[\d.]+\s?(g|kj|kcal)?|\d+%|%)$", re.I)
+
+
+def _nf_lines(units: list[_Unit]) -> list[tuple[str, pymupdf.Rect]]:
+    """US Nutrition Facts panel: text fragments -> visual rows (cluster by line centre y)."""
+    frags = []  # (text, bbox, size)
+    for u in units:
+        for t, bb in u.lines:
+            frags.append((t, bb, u.main.size))
+    frags.sort(key=lambda f: _center(f[1])[1])
+    rows: list[list[tuple]] = []
+    for f in frags:
+        if rows and abs(_center(f[1])[1] - sum(_center(x[1])[1] for x in rows[-1]) / len(rows[-1])) <= 2.0:
+            rows[-1].append(f)
+        else:
+            rows.append([f])
+    out = []
+    for row in rows:
+        row.sort(key=lambda f: f[1].x0)
+        txt = _join_pieces(row)
+        if txt:
+            out.append((txt, _union(f[1] for f in row)))
+    return out
+
+
+def _mk_element(eid: str, text: str, kind: str, role: str, bbox, panels, font=None, size=None,
+                layer=None, visible=True, lines=None) -> ArtworkElement:
+    return ArtworkElement(
+        id=eid, text=text, kind=kind, role=role, panel=panel_of(bbox, panels), bbox=_bb(bbox),
+        font=font, size=None if size is None else round(size, 2), layer=layer, visible=visible,
+        lines=[ArtworkLine(text=t, bbox=_bb(b)) for t, b in (lines or [])],
+    )
+
+
+def _badge_rect(u: _Unit, fills: list[pymupdf.Rect]) -> pymupdf.Rect:
+    """Badge roundel behind a claim text, if one clearly encloses it (smallest enclosing fill)."""
+    bb = u.bbox
+    cand = [f for f in fills if f.contains(bb) and f.width <= 100 and f.height <= 100]
+    return min(cand, key=lambda f: f.get_area()) if cand else bb
+
+
+def _font_label(fonts: list[str]) -> str | None:
+    """One label for a cluster's fonts: the font itself, or 'Arial (Black/MT)' for a shared family."""
+    uniq = sorted(set(fonts))
+    if not uniq:
+        return None
+    if len(uniq) == 1:
+        return uniq[0]
+    prefix = os.path.commonprefix(uniq).rstrip("-")
+    if len(prefix) >= 3:
+        return f"{prefix} ({'/'.join(f[len(prefix):].lstrip('-') or f for f in uniq)})"
+    return max(set(fonts), key=fonts.count)
+
+
+def _enclosing_box(anchor: pymupdf.Rect, drawings: list[dict], is_print) -> pymupdf.Rect | None:
+    """Smallest rectangular printed box that encloses `anchor` and is panel-sized-ish
+    (the Nutrition Facts box); None if there is none."""
+    best = None
+    for d in drawings:
+        if not is_print(d.get("layer") or "") or not _is_rect_like(d):
+            continue
+        r = pymupdf.Rect(d["rect"])
+        if not (60 <= r.width <= 450 and 120 <= r.height <= 700):
+            continue
+        if (r + (1, 1, 1, 1)).contains(anchor) and r.get_area() > 3 * anchor.get_area():
+            if best is None or r.get_area() < best.get_area():
+                best = r
+    return best
+
+
+def _proximity_cluster(seed: _Unit, units: list[_Unit], gap: float = 8.0) -> list[_Unit]:
+    """Fallback grouping: grow from `seed` by adding units within `gap` pt of the cluster bbox."""
+    cluster = [seed]
+    box = pymupdf.Rect(seed.bbox)
+    rest = [u for u in units if u is not seed]
+    grew = True
+    while grew:
+        grew = False
+        for u in list(rest):
+            if (box + (-gap, -gap, gap, gap)).intersects(u.bbox):
+                cluster.append(u)
+                rest.remove(u)
+                box = _union([box, u.bbox])
+                grew = True
+    return cluster
+
+
+def _clusters_by_gap(units: list[_Unit], gap: float = 8.0) -> list[list[_Unit]]:
+    out: list[list[_Unit]] = []
+    left = list(units)
+    while left:
+        grp = _proximity_cluster(left[0], left, gap)
+        ids = {id(u) for u in grp}
+        left = [u for u in left if id(u) not in ids]
+        out.append(grp)
+    return out
+
+
+def parse_artwork(pdf_path: str | Path) -> ArtworkModel:
+    pdf_path = str(Path(pdf_path).resolve())
+    warnings: list[str] = []
+    with pymupdf.open(pdf_path) as doc:
+        page = doc[0]
+        drawings = page.get_drawings()
+        spans = _read_spans(page)
+        # print layer: exactly "DESIGN" if it has text, else every layer that is not known non-print
+        if any(s.layer == DESIGN_LAYER for s in spans):
+            def is_print(layer: str) -> bool:
+                return layer == DESIGN_LAYER
+        else:
+            def is_print(layer: str) -> bool:
+                return not _non_print(layer)
+            if any(is_print(s.layer) and not _is_guide(s.layer) for s in spans):
+                warnings.append(f"No text on a layer named '{DESIGN_LAYER}': treating all text not on a "
+                                "known non-print layer (guides, cut, crease, glue, ...) as printable art")
+            else:
+                warnings.append(f"No printable text found (no '{DESIGN_LAYER}' layer and every text span "
+                                "is on a non-print layer); the model is empty")
+        design = _build_units([s for s in spans if is_print(s.layer) and not _is_guide(s.layer)])
+        guides = _build_units([s for s in spans if _is_guide(s.layer)])
+        panels = _derive_panels(page, drawings, guides, warnings)
+        pr_drawings = [d for d in drawings if is_print(d.get("layer") or "")]
+        opaques = _opaque_fills(pr_drawings)
+        design_fills = [pymupdf.Rect(d["rect"]) for d in pr_drawings
+                        if d.get("fill") is not None
+                        and 20 < d["rect"].width < 120 and 20 < d["rect"].height < 120]
+        images = page.get_image_info()
+        page_rect = page.rect
+
+    # ---- split visible / occluded
+    visible_units, occluded_by = [], {}
+    for u in design:
+        o = _occluder(u, opaques)
+        if o is None:
+            visible_units.append(u)
+        else:
+            occluded_by.setdefault(o.seqno, []).append(u)
+
+    drafts: list[ArtworkElement] = []  # ids assigned after sorting
+
+    def add(text, kind, role, bbox, font=None, size=None, layer=None, lines=None):
+        drafts.append(_mk_element("", text, kind, role, bbox, panels, font, size, layer, True, lines))
+
+    # ---- US Nutrition Facts panel(s): anchor on the unit starting "Nutrition Facts", then take
+    #      every visible unit inside its enclosing box (or, lacking a box, its proximity cluster)
+    nf_units: list[_Unit] = []
+    for anchor in [u for u in visible_units if u.text.lower().startswith("nutrition facts")]:
+        if any(anchor is x for x in nf_units):
+            continue
+        box = _enclosing_box(anchor.bbox, pr_drawings, is_print)
+        if box is not None:
+            cluster = [u for u in visible_units if u not in nf_units
+                       and (box + (1, 1, 1, 1)).contains(pymupdf.Point(_center(u.bbox)))]
+        else:
+            warnings.append("Nutrition Facts box not found; grouped its text by proximity")
+            cluster = _proximity_cluster(anchor, [u for u in visible_units if u not in nf_units])
+        if anchor not in cluster:
+            cluster.append(anchor)
+        nf_units += cluster
+        lines = _nf_lines(cluster)
+        text = _norm(" ".join(t for t, _ in lines))
+        add(text, "text", "nutrition_facts", _union(u.bbox for u in cluster),
+            _font_label([u.main.font for u in cluster]), None, anchor.main.layer or None, lines)
+    # ---- FOP icon pills (small numeric/nutrient tokens in compact clusters of >= 5)
+    fop_units = [u for u in visible_units
+                 if not any(u is x for x in nf_units) and u.main.size <= 10
+                 and u.bbox.width < 40 and _FOP_TOKEN.match(u.text.strip())]
+    fop_all: list[_Unit] = []
+    for grp in _clusters_by_gap(fop_units, gap=14.0):
+        if len(grp) >= 5:
+            lines = _fop_rows(grp)
+            add(_norm(" ".join(t for t, _ in lines)), "text", "fop_icons",
+                _union(u.bbox for u in grp), max((u.main.font for u in grp), key=[x.main.font for x in grp].count), None,
+                grp[0].main.layer or None, lines)
+            fop_all += grp
+    # ---- everything else: one element per text object
+    used = {id(u) for u in nf_units} | {id(u) for u in fop_all}
+    for u in visible_units:
+        if id(u) in used:
+            continue
+        m = u.main
+        role = _role(u.text, m.font, m.size)
+        bbox = _badge_rect(u, design_fills) if role == "claim_badge" else u.bbox
+        add(u.text, "text", role, bbox, m.font, m.size, m.layer or None, u.lines)
+
+    qty = [e for e in drafts if e.role == "net_quantity"]
+    if len(qty) > 1:
+        for e in qty:
+            e.role = "net_quantity_candidate"
+        warnings.append(f"{len(qty)} net-quantity candidates ({', '.join(repr(e.text) for e in qty)}): "
+                        "cannot tell which is the pack net quantity")
+
+    # ---- barcode (UPC A layer)
+    upc_rects = [pymupdf.Rect(d["rect"]) for d in drawings if d.get("layer") == BARCODE_LAYER]
+    for r in upc_rects:
+        add("UPC-A barcode", "barcode", "barcode", r, None, None, BARCODE_LAYER)
+
+    logo_layer = next((d["layer"] for d in pr_drawings if d.get("layer")), None)
+    # ---- logos: clusters of DESIGN vector drawings (excluding backgrounds / barcode artwork)
+    for r, n in _drawing_clusters([d for d in pr_drawings if d.get("layer") != BARCODE_LAYER]):
+        if n >= 10 and 25 <= r.width <= 220 and 25 <= r.height <= 220 \
+                and not any(r.intersects(b) for b in upc_rects):
+            add("logo/mark (unlabelled)", "logo", "other", r, None, None, logo_layer)
+
+    # ---- image placements (identical bboxes = same art on several separation plates)
+    seen_img: set[tuple] = set()
+    for im in images:
+        r = pymupdf.Rect(im["bbox"]) & page_rect
+        key = tuple(round(v) for v in r)
+        if r.is_empty or key in seen_img:
+            continue
+        seen_img.add(key)
+        add(f"image {im['width']}x{im['height']} ({im.get('cs-name', '?')})", "image", "other", r)
+
+    # ---- stable ids: reading order within panel order
+    order = {p.name: i for i, p in enumerate(panels)}
+    drafts.sort(key=lambda e: (order.get(e.panel, 99), round(e.bbox[1] / 4), e.bbox[0], e.text))
+    for i, e in enumerate(drafts, 1):
+        e.id = f"el_{i:03d}"
+
+    # ---- occluded text: one element per occluding fill
+    occluded: list[ArtworkElement] = []
+    for i, (_, us) in enumerate(sorted(occluded_by.items()), 1):
+        rows = _nf_lines(us)
+        text = _norm(" ".join(t for t, _ in rows))
+        role = ("nutrition_facts_hidden"
+                if re.search(r"nutrition facts|typical values|per 100\s?g", text, re.I) else "other")
+        e = _mk_element(f"oc_{i:03d}", text, "text", role, _union(u.bbox for u in us), panels,
+                        us[0].main.font, us[0].main.size, us[0].main.layer or None, False, rows)
+        occluded.append(e)
+
+    return ArtworkModel(source=pdf_path, page_size=(round(page_rect.width, 2), round(page_rect.height, 2)),
+                        panels=panels, elements=drafts, occluded_text=occluded, warnings=warnings)
+
+
+def _drawing_clusters(drawings: list[dict]) -> list[tuple[pymupdf.Rect, int]]:
+    """Union-find clusters of touching drawing bboxes -> (union bbox, member count)."""
+    rects = [pymupdf.Rect(d["rect"]) for d in drawings if not pymupdf.Rect(d["rect"]).is_empty]
+    par = list(range(len(rects)))
+
+    def find(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+
+    for i, a in enumerate(rects):
+        ea = a + (-1, -1, 1, 1)
+        for j in range(i + 1, len(rects)):
+            if ea.intersects(rects[j]):
+                par[find(i)] = find(j)
+    groups: dict[int, list[pymupdf.Rect]] = {}
+    for i, r in enumerate(rects):
+        groups.setdefault(find(i), []).append(r)
+    return [(_union(g), len(g)) for g in groups.values()]
+
+
+# --------------------------------------------------------------------------- find_text
+def _as_model(model_or_pdf: ArtworkModel | str | Path) -> ArtworkModel:
+    return model_or_pdf if isinstance(model_or_pdf, ArtworkModel) else parse_artwork(model_or_pdf)
+
+
+_QMAP = {"‘": "'", "’": "'", "‚": "'", "‛": "'", "“": '"', "”": '"', "„": '"', "‟": '"',
+         "–": "-", "—": "-", "−": "-", "\u00a0": " "}
+_NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+# whitespace between a number and its unit ("480 g" == "480g") is not significant
+_NUM_UNIT_GAP = re.compile(r"(?<=\d)\s+(?=(?:kg|mg|mcg|g|oz|lbs?|ml|cl|l|kj|kcal)\b|%)", re.I)
+
+
+def _canon(text: str) -> tuple[str, list[int]]:
+    """Canonical lower-case form (single spaces, straight quotes, no number-unit gap) and a map
+    from each canonical char back to its index in `text`."""
+    drop: set[int] = set()
+    for m in _NUM_UNIT_GAP.finditer(text):
+        drop.update(range(m.start(), m.end()))
+    out: list[str] = []
+    idx: list[int] = []
+    prev_space = True
+    for i, ch in enumerate(text):
+        if i in drop:
+            continue
+        ch = _QMAP.get(ch, ch)
+        if ch.isspace():
+            if not prev_space:
+                out.append(" ")
+                idx.append(i)
+                prev_space = True
+        else:
+            lo = ch.lower()
+            out.append(lo if len(lo) == 1 else ch)
+            idx.append(i)
+            prev_space = False
+    while out and out[-1] == " ":
+        out.pop()
+        idx.pop()
+    return "".join(out), idx
+
+
+def _nums(s: str) -> list[str]:
+    return sorted(n.replace(",", ".") for n in _NUM_RE.findall(s))
+
+
+def _numeric_boundary_ok(low: str, s: int, e: int) -> bool:
+    """A query starting/ending with a digit must not be a fragment of a longer number."""
+    if low[s:s + 1].isdigit() and s > 0 and (low[s - 1].isdigit() or (low[s - 1] in ".," and s > 1
+                                                                      and low[s - 2].isdigit())):
+        return False
+    if low[e - 1:e].isdigit() and e < len(low) and (low[e].isdigit() or (
+            low[e] in ".," and e + 1 < len(low) and low[e + 1].isdigit())):
+        return False
+    return True
+
+
+def find_text_ex(model_or_pdf: ArtworkModel | str | Path, query: str) -> list[dict]:
+    """Locate text in VISIBLE print text. Returns dicts
+    {bbox, element_id, matched_text, exact, score}, one per matched line piece; [] if not found.
+
+    Two passes. (1) EXACT: normalized (case, whitespace, curly quotes, "480 g" == "480g")
+    substring match in EVERY element; if anything matches exactly anywhere, only exact hits are
+    returned. (2) FUZZY (only if no exact hit anywhere; queries of 8+ chars): rapidfuzz
+    partial match >= 90, snapped to word boundaries, and REJECTED unless its number tokens equal
+    the query's (so "Honey (9%)" never lands on printed "Honey (1%)").
+    Each line piece is tightened with page.search_for (nearest hit to the expected offset); if
+    that is unavailable the printed line's bbox is returned.
+    """
+    model = _as_model(model_or_pdf)
+    q, _ = _canon(query)
+    if not q:
+        return []
+
+    prepared = []  # (element, joined text, [(start, end, line)], canonical text, canon->joined map)
+    for el in model.elements:
+        if not el.lines:
+            continue
+        joined, spans, pos = "", [], 0
+        for ln in el.lines:
+            if joined:
+                joined += " "
+                pos += 1
+            spans.append((pos, pos + len(ln.text), ln))
+            joined += ln.text
+            pos += len(ln.text)
+        low, cmap = _canon(joined)
+        if low:
+            prepared.append((el, joined, spans, low, cmap))
+
+    # (element, joined, spans, canonical start, canonical end, exact, score)
+    found: list[tuple] = []
+    for el, joined, spans, low, cmap in prepared:
+        start = low.find(q)
+        while start != -1:
+            if _numeric_boundary_ok(low, start, start + len(q)):
+                found.append((el, joined, spans, cmap, start, start + len(q), True, 100.0))
+            start = low.find(q, start + 1)
+    if not found and len(q) >= 8:
+        qn = _nums(q)
+        for el, joined, spans, low, cmap in prepared:
+            if len(q) > len(low):
+                continue
+            al = fuzz.partial_ratio_alignment(q, low, score_cutoff=90)
+            if al is None or al.dest_end <= al.dest_start:
+                continue
+            s, e = al.dest_start, al.dest_end
+            while s > 0 and low[s - 1] != " ":
+                s -= 1
+            while e < len(low) and low[e] != " ":
+                e += 1
+            if _nums(low[s:e]) != qn:
+                continue
+            found.append((el, joined, spans, cmap, s, e, False, float(al.score)))
+
+    doc = None
+    try:
+        doc = pymupdf.open(model.source)
+        page = doc[0]
+    except Exception:
+        page = None
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    try:
+        for el, joined, spans, cmap, cs, ce, exact, score in found:
+            s, e = cmap[cs], cmap[ce - 1] + 1  # range in joined text
+            for ls, le, ln in spans:
+                if not (s < le and e > ls):
+                    continue
+                seg = joined[max(s, ls):min(e, le)].strip()
+                if not seg:
+                    continue
+                bbox = tuple(ln.bbox)
+                if page is not None:
+                    try:
+                        hits = page.search_for(seg, clip=pymupdf.Rect(ln.bbox) + (-1.5, -1.5, 1.5, 1.5))
+                    except Exception:
+                        hits = []
+                    if hits:
+                        lb = pymupdf.Rect(ln.bbox)
+                        off = (max(s, ls) - ls) + len(seg) / 2
+                        frac = off / max(len(ln.text), 1)
+                        horiz = lb.width >= lb.height
+                        want = (lb.x0 + frac * lb.width) if horiz else (lb.y0 + frac * lb.height)
+                        best = min(hits, key=lambda h: abs((_center(h)[0] if horiz else _center(h)[1]) - want))
+                        bbox = _bb(best)
+                key = tuple(round(v, 1) for v in bbox)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"bbox": bbox, "element_id": el.id, "matched_text": seg,
+                            "exact": exact, "score": score})
+    finally:
+        if doc is not None:
+            doc.close()
+    return out
+
+
+def find_text(model_or_pdf: ArtworkModel | str | Path, query: str) -> list[BBox]:
+    """Rects (one per matched line piece, callers can union them) of `query` in visible print
+    text; [] if not found. See find_text_ex for the matching rules and richer results."""
+    return [h["bbox"] for h in find_text_ex(model_or_pdf, query)]
+
+
+# --------------------------------------------------------------------------- render
+def render_png(pdf_path: str | Path, out_path: str | Path, dpi: int = 110,
+               highlights: list[tuple[BBox, str]] | None = None) -> float:
+    """Render page 1 to PNG with numbered highlight boxes. Returns scale (pixels per PDF point)."""
+    scale = dpi / 72
+    with pymupdf.open(str(pdf_path)) as doc:
+        page = doc[0]
+        palette = [(0.9, 0.1, 0.1), (0.0, 0.45, 0.9), (0.0, 0.6, 0.2), (0.85, 0.45, 0.0),
+                   (0.6, 0.1, 0.7), (0.0, 0.6, 0.6)]
+        for i, (bbox, label) in enumerate(highlights or [], 1):
+            col = palette[(i - 1) % len(palette)]
+            r = pymupdf.Rect(bbox) + (-2, -2, 2, 2)
+            page.draw_rect(r, color=col, width=2.0, fill=col, fill_opacity=0.12, stroke_opacity=1)
+            tag = f"{i}" + (f" {label[:26]}" if label else "")
+            tw = pymupdf.get_text_length(tag, fontname="helv", fontsize=9) + 6
+            tag_r = pymupdf.Rect(r.x0, r.y0 - 12, r.x0 + tw, r.y0)
+            if tag_r.y0 < 0:
+                tag_r.move(0, r.height + 12)
+            page.draw_rect(tag_r, color=col, fill=col)
+            page.insert_text((tag_r.x0 + 3, tag_r.y1 - 3), tag, fontname="helv", fontsize=9,
+                             color=(1, 1, 1))
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        page.get_pixmap(matrix=pymupdf.Matrix(scale, scale)).save(str(out_path))
+    return scale
+
+
+# --------------------------------------------------------------------------- CLI
+def _main(argv: list[str]) -> int:
+    pdf = argv[1] if len(argv) > 1 else "inputs/artwork.pdf"
+    model = parse_artwork(pdf)
+    out = Path("outputs/artwork_model.json")
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(model.model_dump_json(indent=2))
+    print(f"{'id':7} {'role':22} {'kind':8} {'panel':26} {'vis':4} text")
+    for e in model.elements + model.occluded_text:
+        print(f"{e.id:7} {e.role:22} {e.kind:8} {e.panel:26} {str(e.visible):4} {e.text[:70]}")
+    for w in model.warnings:
+        print(f"WARNING: {w}")
+    print(f"\npanels: {[(p.name, p.bbox, p.is_pdp) for p in model.panels]}")
+    print(f"wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv))
