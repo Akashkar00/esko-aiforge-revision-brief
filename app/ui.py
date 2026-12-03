@@ -302,6 +302,9 @@ meta = brief.meta or {}
 st.caption(f"This brief: **{meta.get('llm_mode', '?')}** · extractor: {meta.get('extractor', '?')}"
            + (f" · model: {meta['model']}" if meta.get("model") else "")
            + f" · generated {str(meta.get('generated_at', ''))[:19].replace('T', ' ')} UTC")
+if meta.get("no_change_recognised") or any(q.id.startswith("Q_UNCLEAR") for q in brief.questions):
+    st.warning("Part of this email was not understood by the rules extractor and is NOT in this brief — "
+               "see Questions. The do-not-change list is provisional.", icon="⚠️")
 
 # programmatic navigation (set BEFORE the tabs widget is created)
 if ss.get("goto_tab"):
@@ -431,7 +434,7 @@ def recommended(q) -> str | None:
     opts = [opt_text(o) for o in q.options]
     if not opts:
         return None            # free-text-only: leave open
-    return next((o for o in opts if "[recommended]" in o.lower()), opts[0])
+    return next((o for o in opts if "[recommended]" in o.lower()), None)   # never guess: only explicit
 
 
 def tab_questions() -> None:
@@ -445,8 +448,8 @@ def tab_questions() -> None:
     unanswered = [q for q in qs if cur_answer(q) is None and recommended(q)]
     b1, b2, _ = st.columns([1.2, 1, 2.2])
     if b1.button(f"Use recommended answers ({len(unanswered)})", type="primary", disabled=not unanswered,
-                 help="Picks the option marked [recommended] (else the first option) for every question you "
-                      "have not answered, applies them and opens the Revision brief. Free-text-only questions stay open."):
+                 help="Applies only the answers explicitly marked [recommended] to questions you have not "
+                      "answered, then opens the Revision brief. Every other question stays open."):
         answers = {q.id: a for q in qs if (a := cur_answer(q))}
         answers.update({q.id: recommended(q) for q in unanswered})
         if apply_answers(answers, goto=True):
@@ -646,7 +649,7 @@ def tab_brief() -> None:
         st.caption(f"{len(orphans)} earlier decision(s) refer to rows that no longer exist ({', '.join(orphans)}); "
                    "they are kept in your session but not exported.")
 
-    left, right = st.columns([40, 60], gap="large")
+    left, right = st.columns([36, 64], gap="large")
     df = pd.DataFrame([{
         "#": f"{STATE_ICON[state_of(r)]} {r.id}", "Element": r.element, "Current value on artwork": r.current_value,
         "New value": resolve(r, ss.overrides)[1], "Location on artwork": r.location,
@@ -657,9 +660,9 @@ def tab_brief() -> None:
         cfg = {
             "#": st.column_config.TextColumn("#", width=66, pinned=True),
             "Element": st.column_config.TextColumn("Element", width=140),
-            "Current value on artwork": st.column_config.TextColumn("Current value on artwork", width=150),
-            "New value": st.column_config.TextColumn("New value", width=200),
-            "Location on artwork": st.column_config.TextColumn("Location on artwork", width=150),
+            "Current value on artwork": st.column_config.TextColumn("Current value on artwork", width=130),
+            "New value": st.column_config.TextColumn("New value", width=170),
+            "Location on artwork": st.column_config.TextColumn("Location on artwork", width=110),
             "Decision": st.column_config.TextColumn("Decision", width=118),
         }
         event = st.dataframe(df, key=f"rows_tbl_{ss.run_id}", on_select="rerun", selection_mode="multi-row",
