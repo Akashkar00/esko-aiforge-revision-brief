@@ -1,0 +1,120 @@
+# Answer key for the sample (Dancing Fish Berry Crunch, 480 g -> 600 g).
+# Written independently of the code (from PLAN.md §3 + eCFR research), so the
+# pipeline cannot grade itself. A produced brief row "matches" a key row when
+# ANY of `match_any` keywords (case-insensitive) appears in the row's
+# element + current + new + reason text. `panel` (if set) must be a substring
+# of the produced row's location.
+#
+# Categories:
+#   explicit  - requested in the email
+#   derived   - not in the email but follows from it (the hard part)
+#   conflict  - must be raised as a question/conflict, not silently decided
+#   keep      - must appear in the Do-Not-Change list
+#   noticed   - pre-existing issue that should be flagged (bonus, not required)
+
+explicit:
+  - id: E1
+    element: Net quantity
+    match_any: ["net quantity", "net wt", "net weight", "480g", "480 g"]
+    new_contains_any: ["600"]
+    panel: Back
+  - id: E2
+    element: Ingredient - oil
+    match_any: ["rapeseed", "vegetable oil", "sunflower oil"]
+    new_contains_any: ["sunflower oil"]
+    panel: Back
+  - id: E3
+    element: Ingredient - sweetener
+    match_any: ["honey", "date syrup"]
+    new_contains_any: ["date syrup"]
+    panel: Back
+  - id: E4
+    element: Marketing copy
+    match_any: ["tail fins", "marketing copy", "berry good mornings"]
+    new_contains_any: ["berry good mornings start with a splash of crunch"]
+    panel: Back
+  - id: E5
+    element: Barcode
+    match_any: ["barcode", "upc", "gtin"]
+    panel: Back
+
+derived:
+  - id: D1
+    element: Net quantity US customary declaration (oz / lb) + PDP placement
+    match_any: ["oz", "ounce", "principal display panel", "pdp", "101.7"]
+    cite_any: ["101.7"]
+  - id: D2
+    element: Servings per container
+    match_any: ["servings per container", "servings"]
+    cite_any: ["101.9"]
+  - id: D3
+    element: Serving size line (unit / household measure)
+    match_any: ["serving size"]
+  - id: D4
+    element: Nutrition Facts values need recalculation
+    match_any: ["nutrition facts", "nutrition values", "calories", "nutrient"]
+  - id: D5
+    element: Added sugars line
+    match_any: ["added sugars"]
+    cite_any: ["101.9"]
+  - id: D6
+    element: NO ADDED SUGAR claim badge
+    match_any: ["no added sugar"]
+    cite_any: ["101.60"]
+  - id: D7
+    element: Front-of-pack %RI icons
+    match_any: ["fop", "front-of-pack", "reference intake", "%ri", "kcal", "icons"]
+  - id: D8
+    element: Ingredient percentages / order by weight
+    match_any: ["79%", "order", "predominance", "percentage", "descending"]
+  - id: D9
+    element: USDA Organic seal / organic status of new ingredients
+    match_any: ["organic"]
+  - id: D10
+    element: Carton size / dieline capacity for 25% more product
+    match_any: ["carton", "dieline", "pack size", "structural"]
+  - id: D11
+    element: Spec / content sheet + identifiers (non-artwork)
+    match_any: ["content sheet", "spec", "nutritive sweetener", "bpn", "480g-us"]
+
+conflicts:
+  - id: C1
+    topic: Barcode cannot be blank at press time -> HOLD
+    match_any: ["barcode", "gtin", "upc"]
+  - id: C2
+    topic: Honey % differs between spec (9%) and artwork (1%)
+    match_any: ["9%"]
+  - id: C3
+    topic: NO ADDED SUGAR claim vs date syrup (and coconut sugar)
+    match_any: ["no added sugar"]
+  - id: C4
+    topic: Spec says vegetarians, artwork says Vegans
+    match_any: ["vegetarian"]
+
+keep:
+  - match_any: ["dancing fish logo", "dancingfish", "brand logo", "logo"]
+  - match_any: ["granola"]
+  - match_any: ["packed with goodness"]
+  - match_any: ["berry crunch"]
+  - match_any: ["high-grain", "high grain"]
+  - match_any: ["vegan"]
+  - match_any: ["oven baked"]
+  - match_any: ["gmo free", "gmo"]
+  - match_any: ["allergen"]
+  - match_any: ["store in a cool", "storage"]
+  - match_any: ["produced by"]
+
+noticed:
+  - match_any: ["cholesterol"]
+  - match_any: ["680", "8 servings", "85"]
+  - match_any: ["may contain almonds", "may contain"]
+  - match_any: ["typical values", "hidden", "occluded"]
+  - match_any: ["3/16", "type size", "minimum height"]
+
+# Reference values (for the eval runner and for humans)
+reference:
+  net_qty_proposal: "NET WT 21.16 OZ (1 LB 5.16 OZ) 600g"   # 600/28.3495 = 21.164 oz; 101.7(d) caps decimals at 2 places (rounding down = safe practice, not a 101.7(d) requirement); 101.7(j)(1) oz + (lb oz)
+  pdp_area_sq_in: 31.8        # Front panel crease box 378.85 x 435.55 pt (from the Artwork panel layer)
+  net_qty_min_height_in: 0.1875   # 101.7(i)(3): >25 and <=100 sq in -> 3/16 inch, measured on lowercase "o" for mixed case (101.7(h)(2))
+  servings_if_85g: 7          # 600/85 = 7.06 -> "about 7" (101.9(b)(8)(i): rounding indicated by "about")
+  servings_if_racc_60g: 10    # 101.12 Table 2: RTE cereal >=43 g/cup RACC 60 g
