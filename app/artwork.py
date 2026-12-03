@@ -27,6 +27,13 @@ from rapidfuzz import fuzz
 
 from app.models_artwork import ArtworkElement, ArtworkLine, ArtworkModel, BBox, Panel
 
+# Tight glyph boxes (font-size high) instead of full ascender/descender height: search_for / span
+# boxes no longer bleed into the neighbouring line.
+try:
+    pymupdf.TOOLS.set_small_glyph_heights(True)
+except Exception:  # pragma: no cover - older PyMuPDF
+    pass
+
 DESIGN_LAYER = "DESIGN"
 PANEL_LAYER = "Artwork panel"
 BARCODE_LAYER = "UPC A"
@@ -746,6 +753,94 @@ def _numeric_boundary_ok(low: str, s: int, e: int) -> bool:
     return True
 
 
+def _squash(text: str) -> str:
+    """Canonical text with ALL whitespace removed (for char-level matching on justified lines)."""
+    return re.sub(r"\s+", "", _canon(text)[0])
+
+
+def _line_chars(page: pymupdf.Page, line_bbox) -> list[tuple[str, pymupdf.Rect]]:
+    """Characters (in reading order) of the printed line(s) that coincide with `line_bbox`."""
+    lb = pymupdf.Rect(line_bbox)
+    area = max(lb.get_area(), 1e-6)
+    chars: list[tuple[str, pymupdf.Rect]] = []
+    try:
+        raw = page.get_text("rawdict", clip=lb + (-2, -2, 2, 2))
+    except Exception:
+        return chars
+    for blk in raw.get("blocks", []):
+        for pl in blk.get("lines", []):
+            inter = pymupdf.Rect(pl["bbox"]) & lb
+            if inter.is_empty or inter.get_area() < 0.5 * min(area, max(pymupdf.Rect(pl["bbox"]).get_area(), 1e-6)):
+                continue
+            for sp in pl.get("spans", []):
+                for ch in sp.get("chars", []):
+                    c = ch.get("c", "")
+                    if c and not c.isspace():
+                        chars.append((c, pymupdf.Rect(ch["bbox"])))
+    return chars
+
+
+def _segment_bbox(page: pymupdf.Page | None, ln: ArtworkLine, seg: str, offset: int,
+                  size: float | None) -> BBox:
+    """Tight bbox of `seg` (which starts `offset` chars into the printed line `ln`).
+
+    1. segment covers >= ~90% of the line -> the line's own bbox;
+    2. else x-extent from the line's raw characters (robust on justified text, unlike
+       search_for which returns single words there);
+    3. else a search_for hit accepted only if it is >= 0.8x the expected text width;
+    4. else proportional position inside the line.
+    y is always clamped to the line bbox.
+    """
+    lb = pymupdf.Rect(ln.bbox)
+    full = " ".join(ln.text.split())
+    if len(seg) >= 0.9 * max(len(full), 1) or page is None:
+        return _bb(lb)
+    horiz = lb.width >= lb.height
+
+    def clamp(r: pymupdf.Rect) -> BBox:
+        if horiz:
+            return _bb(pymupdf.Rect(max(r.x0, lb.x0), lb.y0, min(r.x1, lb.x1), lb.y1))
+        return _bb(pymupdf.Rect(lb.x0, max(r.y0, lb.y0), lb.x1, min(r.y1, lb.y1)))
+
+    # 2) raw characters of this line
+    target = _squash(seg)
+    if target:
+        chars = _line_chars(page, lb)
+        flat = "".join(_squash(c) or c.lower() for c, _ in chars)
+        # map flat index -> char index (a char may squash to several / zero chars)
+        idx_map: list[int] = []
+        for i, (c, _) in enumerate(chars):
+            idx_map += [i] * len(_squash(c) or c.lower())
+        if len(idx_map) == len(flat):
+            pos = [m for m in range(len(flat)) if flat.startswith(target, m)]
+            if pos:
+                lead = len(_squash(" ".join(ln.text.split())[:max(offset, 0)]))
+                m = min(pos, key=lambda p: abs(p - lead))
+                sel = chars[idx_map[m]: idx_map[m + len(target) - 1] + 1]
+                rect = pymupdf.Rect(sel[0][1])
+                for _, r in sel[1:]:
+                    rect |= r
+                return clamp(rect)
+    # 3) search_for with a width sanity check
+    fs = size or (lb.height if horiz else lb.width) * 0.85
+    try:
+        want_w = pymupdf.get_text_length(seg, fontname="helv", fontsize=fs)
+        hits = page.search_for(seg, clip=lb + (-1.5, -1.5, 1.5, 1.5))
+    except Exception:
+        hits, want_w = [], 0.0
+    ok = [h for h in hits if (h.width if horiz else h.height) >= 0.8 * want_w * 0.85]
+    if ok:
+        frac = (offset + len(seg) / 2) / max(len(full), 1)
+        want = (lb.x0 + frac * lb.width) if horiz else (lb.y0 + frac * lb.height)
+        best = min(ok, key=lambda h: abs((_center(h)[0] if horiz else _center(h)[1]) - want))
+        return clamp(best)
+    # 4) proportional
+    a, b = offset / max(len(full), 1), (offset + len(seg)) / max(len(full), 1)
+    if horiz:
+        return _bb(pymupdf.Rect(lb.x0 + a * lb.width, lb.y0, lb.x0 + b * lb.width, lb.y1))
+    return _bb(pymupdf.Rect(lb.x0, lb.y0 + a * lb.height, lb.x1, lb.y0 + b * lb.height))
+
+
 def find_text_ex(model_or_pdf: ArtworkModel | str | Path, query: str) -> list[dict]:
     """Locate text in VISIBLE print text. Returns dicts
     {bbox, element_id, matched_text, exact, score}, one per matched line piece; [] if not found.
@@ -821,20 +916,7 @@ def find_text_ex(model_or_pdf: ArtworkModel | str | Path, query: str) -> list[di
                 seg = joined[max(s, ls):min(e, le)].strip()
                 if not seg:
                     continue
-                bbox = tuple(ln.bbox)
-                if page is not None:
-                    try:
-                        hits = page.search_for(seg, clip=pymupdf.Rect(ln.bbox) + (-1.5, -1.5, 1.5, 1.5))
-                    except Exception:
-                        hits = []
-                    if hits:
-                        lb = pymupdf.Rect(ln.bbox)
-                        off = (max(s, ls) - ls) + len(seg) / 2
-                        frac = off / max(len(ln.text), 1)
-                        horiz = lb.width >= lb.height
-                        want = (lb.x0 + frac * lb.width) if horiz else (lb.y0 + frac * lb.height)
-                        best = min(hits, key=lambda h: abs((_center(h)[0] if horiz else _center(h)[1]) - want))
-                        bbox = _bb(best)
+                bbox = _segment_bbox(page, ln, seg, max(s, ls) - ls, el.size)
                 key = tuple(round(v, 1) for v in bbox)
                 if key in seen:
                     continue
@@ -854,11 +936,46 @@ def find_text(model_or_pdf: ArtworkModel | str | Path, query: str) -> list[BBox]
 
 
 # --------------------------------------------------------------------------- render
+def hide_guide_layers(doc: pymupdf.Document) -> int:
+    """Switch off every top-level layer group except DESIGN (the dieline / guide text lives in the
+    top-level "FOLDING CARTON_DYNAMIC.ARD" group; child layers are not honoured by viewers).
+    Uses the layer UI config, so it affects rendering of this open document. No-op without a
+    DESIGN layer or without layers. Returns the number of groups switched off."""
+    try:
+        cfg = doc.layer_ui_configs()
+    except Exception:
+        return 0
+    if not any((c.get("text") or "").strip().upper() == DESIGN_LAYER for c in cfg):
+        return 0
+    n = 0
+    for c in cfg:
+        name = (c.get("text") or "").strip()
+        if c.get("depth", 0) == 0 and name.upper() != DESIGN_LAYER and c.get("on"):
+            try:
+                doc.set_layer_ui_config(c["number"], 2)
+                n += 1
+            except Exception:
+                pass
+    return n
+
+
+def guide_ocg_xrefs(doc: pymupdf.Document) -> list[int]:
+    """xrefs of all optional-content groups that are not the DESIGN layer (for the proof file)."""
+    try:
+        ocgs = doc.get_ocgs()
+    except Exception:
+        return []
+    if not any((o.get("name") or "").strip().upper() == DESIGN_LAYER for o in ocgs.values()):
+        return []
+    return [x for x, o in ocgs.items() if (o.get("name") or "").strip().upper() != DESIGN_LAYER]
+
+
 def render_png(pdf_path: str | Path, out_path: str | Path, dpi: int = 110,
                highlights: list[tuple[BBox, str]] | None = None) -> float:
     """Render page 1 to PNG with numbered highlight boxes. Returns scale (pixels per PDF point)."""
     scale = dpi / 72
     with pymupdf.open(str(pdf_path)) as doc:
+        hide_guide_layers(doc)
         page = doc[0]
         palette = [(0.9, 0.1, 0.1), (0.0, 0.45, 0.9), (0.0, 0.6, 0.2), (0.85, 0.45, 0.0),
                    (0.6, 0.1, 0.7), (0.0, 0.6, 0.6)]
