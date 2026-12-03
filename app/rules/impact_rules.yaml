@@ -1,0 +1,380 @@
+# Impact rulebook: human-readable strings + citations for every derived row, question and finding.
+# A regulatory expert can edit this file without touching Python. Placeholders in {braces} are
+# filled from values COMPUTED in app/impact.py from the artwork, the email and the answers (grams,
+# ingredient names, sugar lists, panel names ...): NO sample value is written into a string here.
+# Unknown placeholders are left visible so mistakes are obvious (tests assert none leak).
+# Citations are verbatim from research/regulatory_notes.md (eCFR text as of 2026-12-01).
+# A question option may be a plain string or {text: ..., needs: <var>} (dropped when <var> is empty).
+version: 2
+
+constants:
+  grams_per_oz: "28.349523125"      # avoirdupois ounce
+  racc_rte_cereal_g: 60             # 21 CFR 101.12 Table 2, RTE cereal >= 43 g/cup
+  racc_density_g_per_cup: 43
+  # 21 CFR 101.7(i): min height of net-quantity lettering by PDP area (sq in): [upper_bound, inches, label]
+  min_type_height_bands:
+    - [5, 0.0625, "1/16 in"]
+    - [25, 0.125, "1/8 in"]
+    - [100, 0.1875, "3/16 in"]
+    - [400, 0.25, "1/4 in"]
+    - [1.0e9, 0.5, "1/2 in"]
+  x_height_ratio: 0.52              # lowercase 'o' height / font size for Helvetica-like faces
+  x_height_max_ratio: 0.75          # no ordinary face has an 'o' taller than this fraction of the font size
+  pdp_net_qty_zone_fraction: 0.30   # 21 CFR 101.7(f): bottom 30 % of the PDP
+  sugar_words: [syrup, honey, sugar, nectar, molasses, agave, "juice concentrate", dextrose,
+                glucose, fructose, sucrose, maltose, "malt extract", maple, treacle]
+  animal_words: [honey, beeswax, milk, whey, egg, gelatin, gelatine, butter, casein, carmine, lard, "fish oil"]
+  # FALCPA / FD&C Act 201(qq): milk, egg, fish, crustacean shellfish, tree nuts, peanuts, wheat, soybeans, sesame
+  major_allergen_words: [milk, egg, fish, shellfish, crustacean, shrimp, crab, lobster, almond, pecan, walnut,
+                         cashew, pistachio, hazelnut, brazil, macadamia, "pine nut", peanut, wheat, soy,
+                         soybean, sesame, "tree nut"]
+  daily_values:                     # FDA Daily Values used for the %DV plausibility check
+    "Total Fat": [78, "g"]
+    "Saturated Fat": [20, "g"]
+    "Cholesterol": [300, "mg"]
+    "Sodium": [2300, "mg"]
+    "Total Carbohydrate": [275, "g"]
+    "Dietary Fiber": [28, "g"]
+    "Protein": [50, "g"]
+    "Vitamin D": [20, "mcg"]
+    "Calcium": [1300, "mg"]
+    "Iron": [18, "mg"]
+    "Potassium": [4700, "mg"]
+  nas_claim_words: ["no added sugar", "no sugar added", "without added sugar", "unsweetened"]
+
+triggers:
+  net_quantity_change:
+    when: "An email change replaces the net quantity / pack size."
+    effects:
+      E1:
+        element: "Net quantity"
+        reason: >-
+          {change_phrase}. The new declaration is built per 21 CFR 101.7(j)(1): {lb_clause} {grams} g = {oz_exact} oz,
+          written {oz} oz, rounded down to 2 decimals (101.7(d) allows at most 2 decimals; rounding down avoids
+          overstating the contents). Metric may stay alongside (101.7(p)). Wording to be confirmed by regulatory.
+        citation: "{net_citation}"
+        extra_citation: "21 CFR 101.7(d) (decimals max 2 places); 101.7(j)(3) ('Net Wt' term); 101.7(m)(1) example"
+        confidence: 0.85
+      D1b:
+        element: "Net quantity — placement and type size on the PDP"
+        new: >-
+          {pdp_verb} the net quantity statement "{declaration}" {pdp_prep} the {pdp_name}, bottom 30 %, parallel to the
+          base. Type size: lowercase 'o' height at least {min_height_label} ({min_height_in} in, about {min_height_pt} pt
+          of x-height, roughly a {min_font_pt} pt Helvetica-like font; verify on the proof). {back_clause}
+        reason: >-
+          The net quantity belongs on the principal display panel, as a distinct item in the bottom 30 % of the panel
+          (101.7(e),(f)). The minimum height is set by PDP area ({pdp_area} sq in -> {min_height_label}, 101.7(i)) and,
+          for upper and lower case lettering, is measured on the lowercase 'o' (101.7(h)(2)). Today it is {pdp_state}.
+          {size_note}
+        citation: "21 CFR 101.7(e),(f); 21 CFR 101.7(i)(3); 21 CFR 101.7(h)(2)"
+        question: Q_NETQTY_PDP
+        confidence: 0.75
+      D10:
+        element: "Carton size / dieline capacity"
+        new: "TBC — confirm the existing carton holds {new_grams} g, otherwise a new dieline is required"
+        reason: >-
+          Pack content grows by {pct_increase}% ({old_grams} -> {new_grams} g, x{ratio}); the existing carton
+          (dieline) may not hold it. A new dieline would re-flow every panel.
+        citation: "Packaging engineering check (non-regulatory)"
+        question: Q_CARTON
+        confidence: 0.6
+      D2:
+        element: "Servings per container"
+        new: "{servings_new}"
+        reason: >-
+          Servings per container = net weight / serving size, rounded to the nearest whole number
+          ({new_grams}/{serving_g} = {servings_raw} -> {servings_85}; with the RACC of {racc} g -> {servings_60}).
+          Today: {servings_current}.
+        citation: "21 CFR 101.9(b)(8)(i)"
+        question: Q_SERVING
+        confidence: 0.8
+      barcode:
+        reason: >-
+          Any change to declared net content requires a new GTIN, so the existing UPC must not be reused.
+          {barcode_reason_tail}
+        citation: "GS1 GTIN Management Standard, rule 'Declared Net Content'"
+        confidence: 0.9
+
+  serving_size_present:
+    when: "The Nutrition Facts panel carries a 'Serving size' line and the panel is being touched."
+    effects:
+      D3:
+        element: "Serving size line (unit / household measure)"
+        new: "{serving_new}"
+        reason: >-
+          The serving size line shows '{serving_current}' with {serving_defect}. RTE breakfast cereal at or above
+          {racc_density} g/cup uses RACC {racc} g and is labelled '__ cup(s) (__ g)'; the serving size must be the
+          household measure closest to the RACC (101.9(b)). {serving_math}
+        citation: "21 CFR 101.12 Table 2 (RACC 60 g, label as '__ cup(s) (__ g)')"
+        question: Q_SERVING
+        confidence: 0.8
+
+  ingredient_replace:
+    when: "An email change replaces, adds or removes an ingredient."
+    effects:
+      D4:
+        element: "Nutrition Facts values need recalculation"
+        new: "TBC — recalculated values (Calories, fats, carbohydrate, sugars, protein, sodium, %DV) for the new recipe"
+        reason: >-
+          {recipe_changes}, so every Nutrition Facts value (and any %DV) must be recalculated from lab or database data
+          for the new formula and the final serving size.
+        citation: "21 CFR 101.9 (Nutrition Facts must reflect the food as sold)"
+        question: Q_NUTRITION
+        confidence: 0.75
+      D7:
+        element: "Front-of-pack %RI icons (UK style)"
+        new: "TBC — recalculate %RI from the new nutrition values, or remove the UK-style icons"
+        reason: >-
+          The icon values (Calories {fop_cal}, Sugars {fop_sugar}) come from the old recipe and {fop_vs_nf}. They change
+          with the recipe, and %RI (UK) is not the US %DV format.
+        citation: "21 CFR 101.9 (US %DV format on the Nutrition Facts panel is authoritative)"
+        question: Q_FOP
+        confidence: 0.7
+      D8:
+        element: "Ingredient percentages and order by weight"
+        new: "TBC — {d8_new}"
+        reason: >-
+          Ingredients must be listed in descending order of predominance by weight; {order_clause}. The recipe change may
+          also shift the quantified percentage ({oat_pct}).
+        citation: "21 CFR 101.4(a)"
+        question: Q_DATE_SYRUP
+        confidence: 0.75
+
+  sweetener_added_or_changed:
+    when: "A sugar-type ingredient is added, replaced or removed."
+    effects:
+      D5:
+        element: "Added sugars line"
+        new: "TBC — Incl. __g Added Sugars __% (value from product team)"
+        reason: >-
+          Added sugars include sugars from syrups and honey; {d5_lead}. {d5_current_clause}
+        citation: "21 CFR 101.9(c)(6)(iii)"
+        question: Q_NUTRITION
+        confidence: 0.85
+      D6:
+        element: "NO ADDED SUGAR claim badge"
+        new: "Remove badge (recommended)"
+        reason: >-
+          'No added sugar' is allowed only if no sugars or sugar-containing ingredients are added. After this change the
+          formula contains {sugar_list}. The badge cannot stay once a sugar-containing ingredient is present.
+        citation: "21 CFR 101.60(c)(2)"
+        question: Q_NAS
+        confidence: 0.9
+
+  organic_status:
+    when: "An ingredient is added or replaced and the pack carries organic claims."
+    effects:
+      D9:
+        element: "USDA Organic claim / organic status of new ingredients"
+        new: "TBC — organic status of {new_names} decides the wording and whether the claim can stay"
+        reason: >-
+          The pack carries organic claims ({organic_claims}). Organic ingredients must be identified as organic in the
+          ingredient list (7 CFR 205.303(b)(1)); non-organic agricultural ingredients are allowed in a product labelled
+          'organic' only if they are on the National List (205.606, at most 5 % by weight), so the organic status of
+          {new_names} must be confirmed.
+        citation: "7 CFR 205.301(b), 205.303(b)(1), 205.606"
+        question: Q_ORGANIC
+        confidence: 0.7
+
+  related_documents:
+    when: "Any change touches fields held in the content sheet / spec."
+    effects:
+      D11:
+        element: "Content sheet / specification and identifiers (non-artwork)"
+        reason: >-
+          These records are not on the artwork but must be updated in step with it, otherwise the next
+          artwork cycle starts from stale data.
+        citation: "Content sheet (label-information sheet) fields"
+        confidence: 0.8
+
+questions:
+  Q_NETQTY_PDP:
+    text: "{netq_lead} Add it to the {pdp_name}, bottom 30 %, as \"{declaration}\"? (Any existing instance elsewhere is kept and updated unless you say otherwise.)"
+    why: "A net quantity statement must appear on the principal display panel, bottom 30 % (21 CFR 101.7(e),(f)); oz first, then (lb oz) for 1 lb or more (101.7(j)(1))."
+    options:
+      - "Yes — add to PDP bottom 30 % with the oz / lb-oz wording [recommended]"
+      - "No — keep off the PDP (NOT compliant: needs regulatory sign-off)"
+    allow_free_text: true
+  Q_SERVING:
+    text: "{serving_q_lead} Today it prints '{serving_current}'{serving_defect_paren}."
+    why: "Servings per container = net weight / serving size, rounded to a whole number (21 CFR 101.9(b)(8)(i)); RTE cereal at or above {racc_density} g/cup has RACC {racc} g, written '__ cup(s) (__ g)' (21 CFR 101.12 Table 2)."
+    options:
+      - text: "{serving_opt_current}"
+        needs: serving_opt_current
+      - "{serving_opt_racc}"
+    allow_free_text: true
+  Q_NAS:
+    text: "After this change the formula contains added sugars ({sugar_list}). Remove the {badge_text} badge ({badge_panel})?"
+    why: "'No added sugar' is permitted only when no sugars or sugar-containing ingredients are added (21 CFR 101.60(c)(2))."
+    options:
+      - "Remove badge [recommended]"
+      - "Keep and accept risk"
+    allow_free_text: false
+  Q_DATE_SYRUP:
+    text: "What percentage of the formula is {new_sweet}, and {position_clause}"
+    why: "Ingredients are listed in descending order of predominance by weight (21 CFR 101.4(a))."
+    options:
+      - text: "Replace in place ({old_sweet}'s position) as '{new_sweet_token}'"
+        needs: old_sweet
+      - "Re-order by weight — I will give the percentage and the position (e.g. '5%, after <ingredient>')"
+    allow_free_text: true
+  Q_ORGANIC:
+    text: "Are the new {new_names} certified organic?"
+    why: "Organic ingredients must be identified as organic in the ingredient list (7 CFR 205.303(b)(1)); a non-organic ingredient is permitted in an 'organic' product only if it is on the National List (7 CFR 205.606, at most 5 %)."
+    options:
+      - "Organic — list as {organic_names} (7 CFR 205.303(b)(1))"
+      - "Not organic — unless it is on the National List (7 CFR 205.606) the product cannot carry 'organic' / the USDA seal; 'made with organic…' at most (7 CFR 205.301(b))"
+    allow_free_text: true
+  Q_CARTON:
+    text: "Pack content grows {pct_increase} % ({old_grams} -> {new_grams} g). Does the existing carton hold it, or is there a new dieline?"
+    why: "A new dieline re-flows every panel; the artwork cannot be re-briefed until this is known (packaging engineering check)."
+    options:
+      - "Same carton — fill volume confirmed"
+      - "New dieline — artwork must be re-flowed"
+    allow_free_text: true
+  Q_NUTRITION:
+    text: "Where will the recalculated Nutrition Facts{nutrition_sugar_paren} come from?"
+    why: "A recipe change means every declared value must be recalculated (21 CFR 101.9); added sugars include syrups and honey (101.9(c)(6)(iii))."
+    options:
+      - "Product team / lab will supply updated values"
+      - text: "Re-derive from the content-sheet nutrition table{spec_nf_note}"
+        needs: spec_present
+      - "Hold the Nutrition Facts panel until lab data arrives"
+    allow_free_text: true
+  Q_FOP:
+    text: "The {fop_panel} %RI icons are UK-style and their basis is not stated. Remove them or recalculate?"
+    why: "The US Nutrition Facts panel with %DV is the required format (21 CFR 101.9); icon values also change with the recipe."
+    options:
+      - "Remove UK-style %RI icons [recommended]"
+      - "Keep and recalculate from the new nutrition values"
+    allow_free_text: false
+  Q_VEGAN:
+    text: "{vegan_lead} The artwork says '{art_diet}'{cert_clause}{spec_clause}. Which claim stays?"
+    why: "{vegan_why}"
+    options:
+      - "Keep '{art_diet_short}'{keep_cert_clause}"
+      - text: "Change to 'Suitable for vegetarians' per content sheet"
+        needs: spec_diet
+      - "Check certification status with vegan.org first"
+    allow_free_text: true
+  Q_BARCODE:
+    text: "{barcode_q_lead} Confirm it is HELD (not released to press)?"
+    why: "Any change to the declared net content requires a new GTIN (GS1 GTIN Management Standard, 'Declared Net Content'); a carton cannot go to press without a scannable symbol."
+    options:
+      - "Keep empty placeholder, HOLD for press [recommended]"
+      - "GTIN received — I will provide the digits"
+    allow_free_text: true
+  Q_SPEC_SOURCE:
+    text: "The content sheet and the artwork disagree ({n_spec_mismatches} fields). Which is the source of truth?"
+    why: "The brief cannot choose silently; copy that disagrees with the approved spec is a classic release defect (content-sheet vs artwork check)."
+    options:
+      - "Artwork is correct — update the content sheet"
+      - "Content sheet is correct — update the artwork"
+      - "Decide field by field"
+    allow_free_text: true
+  # --- dynamic (one instance per occurrence; the id is chosen in code) --------------------------
+  Q_SPEC_FIELD:
+    text: "{spec_field_text}"
+    why: "The brief cannot choose silently; copy that disagrees with the approved spec is a classic release defect (content-sheet vs artwork check)."
+    options:
+      - "Artwork is correct — update the content sheet"
+      - "Content sheet is correct — update the artwork"
+    allow_free_text: true
+  Q_ING_DUP:
+    text: "The ingredient list already contains '{dup_existing}'. {dup_action} would list it twice. What should happen?"
+    why: "An ingredient is declared once, at the position its combined weight earns (21 CFR 101.4(a))."
+    options:
+      - text: "Merge — remove '{dup_old}' and keep a single '{dup_existing}' (confirm its position by combined weight)"
+        needs: dup_old
+      - "Cancel this ingredient change"
+    allow_free_text: true
+  Q_ING_UNCLEAR:
+    text: "The request \"{quote}\" does not name a usable ingredient ('{bad_value}'). What exactly should the ingredient list say?"
+    why: "The brief only edits the ingredient list with a plausible ingredient name; it will not guess."
+    options: []
+    allow_free_text: true
+  Q_ING_POS:
+    text: "Where in the ingredient list should '{pos_new}' go, and at what percentage (if declared)?"
+    why: "Ingredients are listed in descending order of predominance by weight (21 CFR 101.4(a))."
+    options: []
+    allow_free_text: true
+  Q_UNCLEAR:
+    text: "The email contains a point that could not be turned into a change: {unclear_point} What should happen?"
+    why: "Nothing from the email is dropped silently; points the parser could not resolve are put to you."
+    options: []
+    allow_free_text: true
+
+findings:
+  barcode_blank:
+    title: "Barcode left empty vs print-readiness (HOLD)"
+    detail: >-
+      The email asks to leave the barcode empty, but a carton cannot go to press without a scannable GTIN.
+      The barcode row is therefore HOLD, not done; keep the symbol's size and quiet zone.
+    citation: "GS1 GTIN Management Standard, rule 'Declared Net Content'"
+    question: Q_BARCODE
+  barcode_new_gtin:
+    title: "Net content changes, so a new GTIN is required{barcode_kept_title}"
+    detail: >-
+      {barcode_kept_detail}The declared net content changes ({net_change_arrow}), and under the GS1 rule a
+      change in declared net content requires a new GTIN. The barcode row is therefore HOLD until GS1 issues it; keep the
+      symbol's size and quiet zone.
+    citation: "GS1 GTIN Management Standard, rule 'Declared Net Content'"
+    question: Q_BARCODE
+  nas_vs_sugars:
+    title: "NO ADDED SUGAR claim vs sugar ingredients"
+    detail: >-
+      The {badge_panel} says {badge_text} while the formula contains: {sugar_list}.
+    citation: "21 CFR 101.60(c)(2)"
+    question: Q_NAS
+  vegan_vs_honey:
+    title: "Vegan claim{cert_title} vs {animal_names} — {vegan_state}"
+    detail: >-
+      The artwork claims '{art_diet}'{cert_clause} while the recipe contains {animal_names}. {vegan_resolution}
+    citation: "vegan.org certification (animal-derived ingredients such as honey are not vegan)"
+    question: Q_VEGAN
+  spec_vegetarian:
+    title: "Content sheet says '{spec_diet}', artwork says '{art_diet}'"
+    detail: >-
+      Dietary information differs between the content sheet and the artwork; the claim and the spec must agree.
+    citation: "Content sheet: Dietary Information"
+    question: Q_VEGAN
+  spec_mismatch:
+    detail_suffix: " Choose which source is the source of truth."
+    citation: "Content sheet vs artwork comparison"
+    question: Q_SPEC_SOURCE
+  ingredient_duplicate:
+    title: "Ingredient '{dup_existing}' would be listed twice"
+    detail: >-
+      The request "{quote}" introduces '{dup_existing}', which the ingredient list already contains. An ingredient is
+      listed once, by combined weight.
+    citation: "21 CFR 101.4(a)"
+
+noticed:
+  servings_vs_net:
+    title: "Servings x serving size does not equal net weight ({servings} x {serving_g} = {product} g, not {net_g} g)"
+    citation: "21 CFR 101.9(b)(8)(i)"
+  cholesterol_vegan:
+    title: "Cholesterol {chol} on a product claimed 'Suitable for Vegans'"
+    citation: "Plausibility check (plant-only recipe should list 0 mg)"
+  dv_mismatch:
+    title: "Printed %DV disagree with amounts (e.g. Total Fat {fat_amt} shown {fat_dv}, computes to {fat_calc})"
+    citation: "21 CFR 101.9(c)(9) Daily Reference Values (computed from the printed amounts)"
+  calories_mismatch:
+    title: "Calories {cal} do not match the macros (Atwater estimate about {atwater} kcal)"
+    citation: "Plausibility check (Atwater factors 9/4/4)"
+  may_contain_ingredient:
+    title: "'May contain' lists a major allergen that is an actual ingredient ({items})"
+    detail: >-
+      A precautionary 'May contain' for an allergen that is an actual ingredient is misleading: remove those items from
+      the precautionary statement. A 'Contains: {contains_group}' statement is optional (FD&C Act 403(w)). Pre-existing;
+      the allergen statement is NOT changed by this brief.
+    citation: "FD&C Act 403(w) / FALCPA major allergens (milk, egg, fish, crustacean shellfish, tree nuts, peanuts, wheat, soybeans, sesame)"
+  occluded:
+    title: "Hidden text under the {panel}: a UK-style 'Typical Values per 100g' table"
+    citation: "Pre-press check (occluded live text)"
+  netqty_pdp_missing:
+    title: "Net quantity missing from the PDP (printed only on the {net_panels})"
+    citation: "21 CFR 101.7(e),(f),(i)(3)"
+  artwork_warning:
+    title: "Artwork parser warning"
+    citation: "Artwork parser (PDF structure check)"
