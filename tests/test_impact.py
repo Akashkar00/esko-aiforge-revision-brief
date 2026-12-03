@@ -116,7 +116,7 @@ def test_answers_flip_status_and_source():
     b1 = analyze(PDF, EMAIL, SPEC, answers=answers, use_llm=False)
     d6 = row(b1, "D6")
     assert d6.status == "proposed" and d6.new_value == "Remove badge"
-    assert d6.source.startswith("User answer: Remove badge")
+    assert d6.source == "User answer: Remove badge" and "[recommended]" not in d6.source
     assert any("101.60(c)(2)" in e for e in d6.evidence)  # original citation kept as evidence
     d2 = row(b1, "D2")
     assert d2.new_value == "10 servings per container" and d2.source_type == "user"
@@ -209,3 +209,31 @@ def test_vision_labels_offline_empty_and_used_when_present(monkeypatch, art):
     d9 = row(b, "D9")
     assert first in d9.element_ids and any("USDA Organic seal" in e for e in d9.evidence)
     assert b.meta["llm_mode"] == "llm"
+
+
+# ---- new (non-sample) emails: partial coverage must be visible, never silent ---------------
+def test_new_email_pack_size_row_and_unclear_points():
+    e = ("Hi team, the new pack is 1 kg. Please add 'Now with more almonds!' to the front "
+         "and remove the GMO FREE badge. Thanks")
+    b = analyze(PDF, e, SPEC, use_llm=False)
+    net = next(r for r in b.rows if r.element == "Net quantity")
+    assert "1000" in net.new_value
+    unclear = [q for q in b.questions if q.id.startswith("Q_UNCLEAR")]
+    assert unclear and any("GMO FREE" in q.text for q in unclear)
+
+
+def test_new_email_swap_and_says_surface_as_unclear():
+    e = "Swap cranberries for goji berries. The allergen box should say Contains: Tree Nuts."
+    b = analyze(PDF, e, SPEC, use_llm=False)
+    txt = " ".join(q.text for q in b.questions if q.id.startswith("Q_UNCLEAR")).lower()
+    assert "goji" in txt and "allergen" in txt
+    assert b.meta["no_change_recognised"] is True
+    # the generic "nothing recognised" note is a warning flag, not a question
+    assert not any("recognised no change" in q.text for q in b.questions)
+
+
+def test_sample_email_net_quantity_extraction_unchanged():
+    from app.email_parser import extract_changes
+    res = extract_changes(EMAIL, use_llm=False)
+    assert sum(c.element == "Net quantity" for c in res.changes) == 1
+    assert res.unclear_points == []
