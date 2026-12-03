@@ -85,14 +85,14 @@ In the UI: leave "Use sample" on, click **Analyze**, then work through the tabs 
 
 ## Optional AI setup
 
-By default, with no credentials, the app runs in deterministic rules-only mode and the sidebar says so. With credentials it uses Claude for three things: email extraction, ripple-effect suggestions on elements the rulebook did not cover, and labelling cropped logos and marks.
+By default, with no credentials, the app runs in deterministic rules-only mode and the sidebar says so. With a Gemini API key it uses Google Gemini for three things: email extraction, ripple-effect suggestions on elements the rulebook did not cover, and labelling cropped logos and marks.
 
 ```bash
-ant auth login            # or: export ANTHROPIC_API_KEY=...
-export ESKO_LLM_MODEL=claude-opus-5-5   # optional; this is the default
+export GEMINI_API_KEY=...                # from Google AI Studio (GOOGLE_API_KEY also works)
+export ESKO_LLM_MODEL=gemini-3.8-flash   # optional; this is the default
 ```
 
-Calls use structured JSON output and are cached under `.cache/llm`, so a demo can be replayed offline (`ESKO_LLM_OFFLINE=1` serves the cache only). Any API failure falls back to the rules path. The LLM path has not yet been run live against the API; the numbers above are from the rules-only mode.
+Calls use structured JSON output and are cached under `.cache/llm`, so a demo can be replayed offline (`ESKO_LLM_OFFLINE=1` serves the cache only). Any API failure falls back to the rules path. Live run on the sample with `gemini-3.8-flash`: the 5 changes are extracted with every quote verified, the brief matches the rules-only brief row for row (17 rows, 11 questions, 8 conflicts), the eval stays at 36/36, and the ripple pass proposes no extra rows because the rulebook already covers every element it was shown. Vision labels the marks (Dancing Fish logo, Certified Vegan mark, USDA Organic seal), so the do-not-change list groups them into 16 named items instead of 19 with unlabelled logos. Run the eval live with `ESKO_LLM_OFFLINE=0 uv run python evals/run_eval.py --llm`.
 
 ## Project layout
 
@@ -104,7 +104,7 @@ app/
   impact.py          rulebook engine, computations, conflict detectors, LLM ripple, CLI
   rules/impact_rules.yaml   triggers, effects, questions, findings, citations
   locate.py          current value -> artwork element and bbox
-  llm.py, vision.py  Claude client (structured output, cache, fallback), logo labelling
+  llm.py, vision.py  Gemini client (structured output, cache, fallback), logo labelling
   models_*.py        pydantic data contracts
   export.py, proof.py   XLSX / PDF / audit JSON, annotated proof
   ui.py              Streamlit review UI

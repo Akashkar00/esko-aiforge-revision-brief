@@ -133,9 +133,9 @@ box(250, 118, 280, 165, "Artwork parser",
     ["PyMuPDF text trace and OCG layers; panels derived from the artwork-panel layer; occlusion by paint order; "
      "barcode and logo clusters. Exact bounding boxes."], DET, "deterministic")
 box(250, 300, 280, 84, "Logo and mark labelling",
-    ["Claude vision names each cropped mark. Optional."], AI, "AI")
+    ["Gemini vision names each cropped mark. Optional."], AI, "AI")
 box(250, 410, 280, 84, "Email extraction",
-    ["Claude structured output: changes with verbatim quotes."], AI, "AI")
+    ["Gemini structured output: changes with verbatim quotes."], AI, "AI")
 box(250, 508, 280, 100, "Fallback and verification",
     ["Regex extractor when no AI. Quotes checked against the email as a normalised word sequence (numbers must match)."],
     DET, "deterministic")
@@ -160,7 +160,7 @@ box(832, 268, 266, 105, "Computations",
 box(832, 388, 266, 115, "Conflict detectors",
     ["Spec vs artwork, claim vs recipe, hidden text, placement of net quantity."], DET, "deterministic")
 box(832, 520, 266, 150, "LLM ripple pass",
-    ["Claude proposes extra impacts. Element ids are validated; rows are tagged AI-suggested, "
+    ["Gemini proposes extra impacts. Element ids are validated; rows are tagged AI-suggested, "
      "confidence capped at 0.6, start as needs-input."], AI, "AI")
 label(965, 686, "Locations always come from parsed geometry,", F_S, MUTED, "ma")
 label(965, 704, "never from the model.", F_S, MUTED, "ma")
@@ -208,7 +208,7 @@ lx, ly = 20, 800
 d.rounded_rectangle([sc(lx), sc(ly), sc(lx + 22), sc(ly + 22)], radius=sc(4), fill=DET["fill"], outline=DET["line"], width=sc(2))
 label(lx + 32, ly + 3, "Deterministic: reproducible, no model involved", F_B, INK)
 d.rounded_rectangle([sc(lx + 360), sc(ly), sc(lx + 382), sc(ly + 22)], radius=sc(4), fill=AI["fill"], outline=AI["line"], width=sc(2))
-label(lx + 392, ly + 3, "AI (Claude): optional, cached, validated", F_B, INK)
+label(lx + 392, ly + 3, "AI (Gemini): optional, cached, validated", F_B, INK)
 d.rounded_rectangle([sc(lx + 690), sc(ly), sc(lx + 712), sc(ly + 22)], radius=sc(4), fill=IO["fill"], outline=IO["line"], width=sc(2))
 label(lx + 722, ly + 3, "Input / human", F_B, INK)
 label(20, 832, "Without credentials the AI boxes are skipped and the app runs in rules-only mode.", F_S, MUTED)

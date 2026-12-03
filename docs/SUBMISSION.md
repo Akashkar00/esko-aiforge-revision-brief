@@ -8,14 +8,14 @@ A packaging change request usually arrives as a short email: "480 g to 600 g, su
 
 ## Approach
 - Parse the artwork PDF deterministically: live text with exact bounding boxes, panels derived from the artwork-panel layer, non-printing layers filtered, covered text found by paint order.
-- Extract the requested changes from the email (Claude with structured output when credentials exist, a rules extractor otherwise). Every change must carry a quote that appears in the email, and its values must be in the email.
-- Run an impact engine: a YAML rulebook with 21 CFR, GS1 and USDA citations, Python arithmetic (oz and lb-oz, servings, minimum type height from PDP area), and conflict detectors (content sheet vs artwork, claim vs recipe, hidden text). An optional Claude pass proposes extra impacts that are validated against real element ids.
+- Extract the requested changes from the email (Gemini with structured output when an API key is set, a rules extractor otherwise). Every change must carry a quote that appears in the email, and its values must be in the email.
+- Run an impact engine: a YAML rulebook with 21 CFR, GS1 and USDA citations, Python arithmetic (oz and lb-oz, servings, minimum type height from PDP area), and conflict detectors (content sheet vs artwork, claim vs recipe, hidden text). An optional Gemini pass proposes extra impacts that are validated against real element ids.
 - Turn unknowns into questions with options and reasons, and re-run the analysis with the answers.
 - Review in a Streamlit UI: click a row to see it on the artwork, accept, edit or reject. Export XLSX, PDF brief, an annotated proof PDF with numbered boxes, and an audit JSON.
 
 ## AI models and technologies
-- Claude (default `claude-opus-5-5`, configurable with `ESKO_LLM_MODEL`) through the Anthropic Python SDK with JSON-schema structured outputs, for email extraction, ripple-effect suggestions and logo or mark labelling (vision). Responses are cached on disk for reproducible demos.
-- The app runs in deterministic rules-only mode by default. Claude is used when credentials are present (`ant auth login` or `ANTHROPIC_API_KEY`). The live LLM path has not been run yet; all numbers below are from rules-only mode.
+- Google Gemini (default `gemini-3.8-flash`, configurable with `ESKO_LLM_MODEL`) through the Google GenAI Python SDK with JSON-schema structured outputs, for email extraction, ripple-effect suggestions and logo or mark labelling (vision). Responses are cached on disk for reproducible demos.
+- Without an API key the app runs in deterministic rules-only mode. With `GEMINI_API_KEY` set, Gemini is used. Both paths were run on the sample: the live Gemini brief matches the rules-only brief row for row and scores the same 36/36; the only difference is that vision names the logos and marks on the do-not-change list.
 - PyMuPDF (text trace, layers, drawings, rendering, annotations), rapidfuzz (fuzzy matching), pydantic (data contracts), Streamlit (UI), openpyxl (content sheet in, XLSX out), reportlab (PDF brief), Pillow, PyYAML, uv.
 
 ## Results on the sample (Dancing Fish Berry Crunch, 480 g to 600 g)
@@ -35,7 +35,7 @@ A packaging change request usually arrives as a short email: "480 g to 600 g, su
 - Tested on one carton; element roles use keyword heuristics tuned to it. Next: more cartons, and a generic role classifier.
 - US rules only; wording and rounding choices are flagged for regulatory confirmation. Not legal advice.
 - Proposes edits and marks the proof; it does not edit the artwork file. Next: apply approved text changes to the PDF.
-- Run the live Claude path end to end and compare against rules-only; add a second sample from another category.
+- Run the live Gemini path on more varied emails, where the regex fallback is weakest; add a second sample from another category.
 
 ## Links
 - Repository: https://github.com/Akashkar00/esko-aiforge-revision-brief

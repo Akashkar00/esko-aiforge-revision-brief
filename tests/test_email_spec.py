@@ -156,33 +156,41 @@ def test_rules_quote_regex_requires_paired_quotes():
 
 
 # ------------------------------------------------------------------ llm.call_structured robustness
-class _Block:
-    type = "text"
-
-    def __init__(self, text):
+class _Part:
+    def __init__(self, text, thought=False):
         self.text = text
+        self.thought = thought
+
+
+class _FR:
+    def __init__(self, name):
+        self.name = name
+
+
+class _Cand:
+    def __init__(self, finish, text):
+        self.finish_reason = _FR(finish)
+        self.content = type("C", (), {"parts": [_Part("thinking...", thought=True), _Part(text)]})()
 
 
 class _Resp:
-    def __init__(self, stop_reason, text="", rid="req_1"):
-        self.stop_reason = stop_reason
-        self.content = [_Block(text)]
-        self._request_id = rid
+    def __init__(self, finish, text="", rid="resp_1", block=None):
+        self.candidates = [_Cand(finish, text)]
+        self.response_id = rid
+        self.prompt_feedback = type("F", (), {"block_reason": block})() if block else None
 
 
 class _StubClient:
-    api_key = "x"
-
     def __init__(self, resp):
         self.calls = []
         outer = self
 
-        class _Messages:
-            def create(self, **kw):
+        class _Models:
+            def generate_content(self, **kw):
                 outer.calls.append(kw)
                 return resp
 
-        self.messages = _Messages()
+        self.models = _Models()
 
 
 def _stub(monkeypatch, tmp_path, resp):
@@ -194,11 +202,12 @@ def _stub(monkeypatch, tmp_path, resp):
 
 
 @pytest.mark.parametrize("resp", [
-    _Resp("refusal", '{"x": 1}'),
-    _Resp("max_tokens", '{"x": 1'),
-    _Resp("end_turn", "not json at all"),
-    _Resp("end_turn", '{"x": "NaN-not-int"}'),
-    _Resp("end_turn", ""),
+    _Resp("SAFETY", '{"x": 1}'),
+    _Resp("MAX_TOKENS", '{"x": 1'),
+    _Resp("STOP", '{"x": 1}', block="PROHIBITED_CONTENT"),
+    _Resp("STOP", "not json at all"),
+    _Resp("STOP", '{"x": "NaN-not-int"}'),
+    _Resp("STOP", ""),
 ])
 def test_call_structured_returns_none_on_bad_output(monkeypatch, tmp_path, resp):
     client = _stub(monkeypatch, tmp_path, resp)
@@ -207,17 +216,37 @@ def test_call_structured_returns_none_on_bad_output(monkeypatch, tmp_path, resp)
 
 
 def test_call_structured_success_uses_json_schema_and_caches(monkeypatch, tmp_path):
-    client = _stub(monkeypatch, tmp_path, _Resp("end_turn", '{"x": 3}'))
+    client = _stub(monkeypatch, tmp_path, _Resp("STOP", '{"x": 3}'))
     assert llm.call_structured("sys", "user", _Out, effort="low") == _Out(x=3)
-    fmt = client.calls[0]["output_config"]
-    assert fmt["effort"] == "low" and fmt["format"]["type"] == "json_schema"
-    assert fmt["format"]["schema"].get("additionalProperties") is False
+    cfg = client.calls[0]["config"]
+    assert cfg.response_mime_type == "application/json"
+    assert cfg.response_json_schema.get("additionalProperties") is False
+    assert cfg.system_instruction == "sys"
+    assert cfg.thinking_config.thinking_level.name == "LOW"
     # cached now: no second API call; effort / max_tokens are part of the key
     assert llm.call_structured("sys", "user", _Out, effort="low") == _Out(x=3)
     assert len(client.calls) == 1
     assert llm._cache_path("m", "s", "u", _Out, "", None, "low", 100) != \
         llm._cache_path("m", "s", "u", _Out, "", None, "high", 100) != \
         llm._cache_path("m", "s", "u", _Out, "", None, "high", 200)
+
+
+def test_gemini_2_models_skip_thinking_level():
+    cfg = llm._config("s", {}, "gemini-2.5-pro", "high", 100)
+    assert cfg.thinking_config is None
+
+
+def test_no_api_key_means_unavailable(monkeypatch):
+    monkeypatch.delenv("ESKO_LLM_OFFLINE", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    assert llm._make_client() is None
+    assert llm.llm_status()["mode"] == "unavailable"
+
+
+def test_images_become_inline_parts():
+    parts = llm._build_contents("label it", [b"\x89PNG\r\n\x1a\nxxxx"])
+    assert parts[0].inline_data.mime_type == "image/png" and parts[-1].text == "label it"
 
 
 def test_media_type_sniffing():
@@ -250,3 +279,11 @@ def test_spec_nutrition_by_basis():
     assert s.nutrition_by_basis["Total Fat"]["480g"]["amount"] == "28.8g"
     assert s.nutrition_by_basis["Calories"]["480g"]["amount"] == "319"
     assert s.nutrition_by_basis["Total Fat"]["1000g"]["amount"] == "60g"
+
+
+def test_llm_new_value_qualifiers_stripped_except_copy():
+    from app.email_parser import _strip_qualifiers
+    assert _strip_qualifiers("Ingredient: oil", "sunflower oil only") == "sunflower oil"
+    assert _strip_qualifiers("Ingredient: oil", "only sunflower oil now") == "sunflower oil"
+    assert _strip_qualifiers("Marketing copy", "Crunch now") == "Crunch now"
+    assert _strip_qualifiers("Ingredient: oil", "only") == "only"

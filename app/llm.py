@@ -1,17 +1,17 @@
-"""Thin Claude client with graceful degradation.
+"""Thin Gemini client with graceful degradation.
 
 `call_structured` returns a validated pydantic object or None (never raises on
 API/credential problems) so callers can fall back to deterministic logic.
 Results are cached on disk so demos are deterministic and replayable offline.
 
 Env:
-  ESKO_LLM_MODEL      model id (default claude-opus-5-5)
+  GEMINI_API_KEY      API key (GOOGLE_API_KEY also accepted)
+  ESKO_LLM_MODEL      model id (default gemini-3.8-flash)
   ESKO_LLM_OFFLINE=1  never call the API, serve cache only
   ESKO_LLM_CACHE_DIR  cache directory (default <project root>/.cache/llm)
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import logging
@@ -19,12 +19,22 @@ import os
 from pathlib import Path
 from typing import Any
 
-import anthropic
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
 from pydantic import BaseModel, ValidationError
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "claude-opus-5-5"
+PROVIDER = "gemini"
+DEFAULT_MODEL = "gemini-3.8-flash"
+
+# effort -> Gemini thinking level (Gemini 3+; 2.x models use a token budget instead)
+_THINKING = {"minimal": types.ThinkingLevel.MINIMAL, "low": types.ThinkingLevel.LOW,
+             "medium": types.ThinkingLevel.MEDIUM, "high": types.ThinkingLevel.HIGH}
+# finish reasons that mean "no usable answer"
+_BAD_FINISH = {"MAX_TOKENS", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT",
+               "SPII", "IMAGE_SAFETY", "LANGUAGE", "OTHER"}
 
 
 def _model(model: str | None = None) -> str:
@@ -33,6 +43,10 @@ def _model(model: str | None = None) -> str:
 
 def _offline() -> bool:
     return os.environ.get("ESKO_LLM_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _api_key() -> str | None:
+    return (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip() or None
 
 
 def _cache_dir() -> Path:
@@ -44,7 +58,7 @@ def _cache_path(model: str, system: str, user: Any, schema: type[BaseModel],
                 extra: str, images: list[bytes] | None, effort: str = "medium",
                 max_tokens: int = 16000) -> Path:
     h = hashlib.sha256()
-    h.update(f"effort={effort};max_tokens={max_tokens}".encode())
+    h.update(f"provider={PROVIDER};effort={effort};max_tokens={max_tokens}".encode())
     h.update(model.encode())
     h.update(b"\0" + system.encode())
     h.update(b"\0" + json.dumps(user, sort_keys=True, default=str).encode())
@@ -55,30 +69,26 @@ def _cache_path(model: str, system: str, user: Any, schema: type[BaseModel],
     return _cache_dir() / f"{h.hexdigest()}.json"
 
 
-def _make_client() -> anthropic.Anthropic | None:
-    """Zero-arg client (API key env var or `ant auth login` profile). The SDK
-    constructs lazily without credentials, so also check that some auth source
-    exists; return None if not."""
+def _make_client() -> genai.Client | None:
+    """Client from GEMINI_API_KEY / GOOGLE_API_KEY, or None if no key is set."""
+    key = _api_key()
+    if not key:
+        log.warning("No Gemini API key found (GEMINI_API_KEY); LLM disabled")
+        return None
     try:
-        client = anthropic.Anthropic()
-    except Exception as e:  # credential resolution failure at construction
-        log.warning("Anthropic client unavailable: %s", type(e).__name__)
+        return genai.Client(api_key=key)
+    except Exception as e:
+        log.warning("Gemini client unavailable: %s", type(e).__name__)
         return None
-    has_auth = any(getattr(client, a, None) is not None
-                   for a in ("api_key", "auth_token", "credentials", "_token_cache"))
-    if not has_auth:
-        log.warning("No Anthropic credentials found; LLM disabled")
-        return None
-    return client
 
 
 def llm_status() -> dict:
     """Cheap status for the UI badge: no API call."""
     model = _model()
     if _offline():
-        return {"mode": "cache-only", "model": model}
-    client = _make_client()
-    return {"mode": "live" if client is not None else "unavailable", "model": model}
+        return {"mode": "cache-only", "model": model, "provider": PROVIDER}
+    mode = "live" if _api_key() else "unavailable"
+    return {"mode": mode, "model": model, "provider": PROVIDER}
 
 
 def _media_type(img: bytes) -> str:
@@ -93,12 +103,7 @@ def _media_type(img: bytes) -> str:
 
 
 def _json_schema(output_model: type[BaseModel]) -> dict:
-    """Structured-output schema: the SDK's transform_schema if present (adds
-    additionalProperties=false etc.), else pydantic's schema with it forced on every object."""
-    tf = getattr(anthropic, "transform_schema", None)
-    if tf is not None:
-        return tf(output_model)
-
+    """JSON schema for structured output, with additionalProperties=false on every object."""
     def strict(node):
         if isinstance(node, dict):
             if node.get("type") == "object" or "properties" in node:
@@ -113,20 +118,36 @@ def _json_schema(output_model: type[BaseModel]) -> dict:
     return strict(output_model.model_json_schema())
 
 
-def _build_content(user: str | list, images: list[bytes] | None) -> str | list:
-    if not images:
-        return user
-    blocks: list[dict] = [
-        {"type": "image",
-         "source": {"type": "base64", "media_type": _media_type(img),
-                    "data": base64.standard_b64encode(img).decode()}}
-        for img in images
-    ]
-    if isinstance(user, str):
-        blocks.append({"type": "text", "text": user})
-    else:
-        blocks.extend(user)
-    return blocks
+def _build_contents(user: str | list, images: list[bytes] | None) -> list:
+    parts: list = [types.Part.from_bytes(data=img, mime_type=_media_type(img)) for img in images or []]
+    items = [user] if isinstance(user, str) else list(user)
+    for it in items:
+        text = it.get("text") if isinstance(it, dict) else str(it)
+        if text:
+            parts.append(types.Part.from_text(text=text))
+    return parts
+
+
+def _config(system: str, schema: dict, model: str, effort: str, max_tokens: int) -> types.GenerateContentConfig:
+    kw: dict = dict(system_instruction=system, max_output_tokens=max_tokens,
+                    response_mime_type="application/json", response_json_schema=schema)
+    if not model.startswith("gemini-2") and effort in _THINKING:
+        kw["thinking_config"] = types.ThinkingConfig(thinking_level=_THINKING[effort])
+    return types.GenerateContentConfig(**kw)
+
+
+def _finish_name(resp) -> str | None:
+    cands = getattr(resp, "candidates", None) or []
+    fr = getattr(cands[0], "finish_reason", None) if cands else None
+    return getattr(fr, "name", None) or (str(fr) if fr is not None else None)
+
+
+def _response_text(resp) -> str:
+    """Concatenate non-thought text parts of the first candidate."""
+    cands = getattr(resp, "candidates", None) or []
+    content = getattr(cands[0], "content", None) if cands else None
+    parts = getattr(content, "parts", None) or []
+    return "".join(getattr(p, "text", "") or "" for p in parts if not getattr(p, "thought", False)).strip()
 
 
 def call_structured(system: str, user: str | list, output_model: type[BaseModel], *,
@@ -134,7 +155,7 @@ def call_structured(system: str, user: str | list, output_model: type[BaseModel]
                     images: list[bytes] | None = None,
                     cache_key_extra: str = "", max_tokens: int = 16000) -> BaseModel | None:
     """Validated `output_model` instance, or None on ANY failure (no credentials, API error,
-    refusal, truncation, malformed/invalid JSON). Never raises."""
+    safety block, truncation, malformed/invalid JSON). Never raises."""
     mdl = _model(model)
     path = _cache_path(mdl, system, user, output_model, cache_key_extra, images, effort, max_tokens)
 
@@ -151,52 +172,40 @@ def call_structured(system: str, user: str | list, output_model: type[BaseModel]
         return None
 
     try:
-        schema = _json_schema(output_model)
-        resp = client.messages.create(
+        resp = client.models.generate_content(
             model=mdl,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": _build_content(user, images)}],
-            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+            contents=_build_contents(user, images),
+            config=_config(system, _json_schema(output_model), mdl, effort, max_tokens),
         )
-    except anthropic.AuthenticationError:
-        log.warning("LLM auth failed; falling back to deterministic path")
+    except genai_errors.ClientError as e:  # 4xx: bad key, quota/rate limit, bad request
+        log.warning("Gemini client error %s: %s; falling back",
+                    getattr(e, "code", "?"), str(getattr(e, "message", e))[:300])
         return None
-    except anthropic.RateLimitError:
-        log.warning("LLM rate limited; falling back")
+    except genai_errors.ServerError as e:
+        log.warning("Gemini server error %s; falling back", getattr(e, "code", "?"))
         return None
-    except anthropic.APIStatusError as e:
-        log.warning("LLM API status error %s: %s; falling back",
-                    getattr(e, "status_code", "?"), str(getattr(e, "message", e))[:300])
+    except genai_errors.APIError as e:
+        log.warning("Gemini API error %s; falling back", type(e).__name__)
         return None
-    except anthropic.APIConnectionError:
-        log.warning("LLM connection error; falling back")
-        return None
-    except anthropic.AnthropicError as e:  # incl. CredentialsError at request time
-        log.warning("LLM error %s; falling back", type(e).__name__)
-        return None
-    except TypeError as e:  # SDK: "Could not resolve authentication method"
-        log.warning("LLM auth not resolvable (%s); falling back", str(e)[:60])
-        return None
-    except (ValueError, ValidationError) as e:
-        log.warning("LLM call/response error %s; falling back", type(e).__name__)
+    except Exception as e:  # network errors, SDK validation, etc.
+        log.warning("LLM call failed (%s: %s); falling back", type(e).__name__, str(e)[:200])
         return None
 
-    stop = getattr(resp, "stop_reason", None)
-    rid = getattr(resp, "_request_id", None) or getattr(resp, "id", None)
-    log.info("LLM response stop_reason=%s request_id=%s", stop, rid)
-    if stop in ("refusal", "max_tokens"):
-        log.warning("LLM returned no usable output (stop_reason=%s, request_id=%s)", stop, rid)
+    finish = _finish_name(resp)
+    rid = getattr(resp, "response_id", None)
+    log.info("LLM response finish_reason=%s response_id=%s", finish, rid)
+    block = getattr(getattr(resp, "prompt_feedback", None), "block_reason", None)
+    if block or finish in _BAD_FINISH:
+        log.warning("LLM returned no usable output (finish=%s, block=%s, response_id=%s)", finish, block, rid)
         return None
-    text = "".join(getattr(b, "text", "") or "" for b in (getattr(resp, "content", None) or [])
-                   if getattr(b, "type", None) == "text").strip()
+    text = _response_text(resp)
     if not text:
-        log.warning("LLM returned empty text (request_id=%s)", rid)
+        log.warning("LLM returned empty text (response_id=%s)", rid)
         return None
     try:
         parsed = output_model.model_validate_json(text)
     except (ValueError, ValidationError) as e:  # ValidationError subclasses ValueError
-        log.warning("LLM output failed validation (request_id=%s): %s", rid, str(e)[:200])
+        log.warning("LLM output failed validation (response_id=%s): %s", rid, str(e)[:200])
         return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

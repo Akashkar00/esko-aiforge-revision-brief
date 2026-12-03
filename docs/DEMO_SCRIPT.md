@@ -1,13 +1,13 @@
 # Demo script (target 1:55, limit 2:00; narration is about 225 words, roughly 1:50 at 120 wpm)
 
-Labels below match `app/ui.py` as of this writing. If the UI changes, re-check them before recording. Row numbers (R6, R11, R12) come from the rules-only run on the sample.
+Labels below match `app/ui.py` as of this writing. If the UI changes, re-check them before recording. Row numbers (R6, R11, R12) are the same in the rules-only run and the live Gemini run on the sample (both checked 3 Dec).
 
 ## Before recording
 
 - Window: browser at 1920x1080, Streamlit page at 100 % zoom (use 110 % if text is small in the capture). Hide bookmarks bar and other tabs.
 - Run `uv run streamlit run app/ui.py`, open the page, click **Analyze** once to warm the caches, then reload so the landing page is shown first.
 - Sidebar: keep it open on the landing page (the **Analyze** button is in it). After clicking Analyze, collapse it with the chevron so the brief gets full width.
-- Check the sidebar AI badge. If it reads "AI: unavailable - rules-only mode", say so in the narration (line at 0:10). If you have credentials and a populated cache, it reads "AI: live" or "AI: cache-only"; change the line accordingly. Do not claim live AI output that did not run.
+- Start Streamlit from a shell where `GEMINI_API_KEY` is set; the sidebar badge should read "AI: live · gemini-3.8-flash" with "Use AI reasoning" ticked. The first Analyze makes several Gemini calls (extraction, ripple, one per logo), so do it before recording; after that the answers come from `.cache/llm` and Analyze is instant. If the badge reads "AI: unavailable - rules-only mode", use the rules-mode narration at 0:10 instead. Do not claim live AI output that did not run.
 - Pre-generate the annotated proof once and open `annotated_proof.pdf` in a PDF viewer at the page with the numbered boxes, so the last cut is instant.
 - Close notifications. Use a quiet room. Record at 1080p, 30 fps, mic check first.
 - Do one full dry run first with a timer so the caches (analysis, proof PDF) are warm. If over 1:55, drop the Reject click first, then the XLSX mention.
@@ -18,7 +18,7 @@ Labels below match `app/ui.py` as of this writing. If the UI changes, re-check t
 | Time | Screen and clicks | Narration |
 |---|---|---|
 | 0:00 | Landing page ("Artwork Change Brief", How it works, sample carton image). | "A change request is an email. It says five things. The real work is everything it does not say." |
-| 0:10 | Point at sidebar AI badge. Click **Analyze** in the sidebar. Tab "1 - Email to changes" opens. | "Berry Crunch going from 480 to 600 grams. This is rules mode; with credentials, Claude adds extraction, ripple suggestions and logo labelling." |
+| 0:10 | Point at sidebar AI badge. Click **Analyze** in the sidebar. Tab "1 - Email to changes" opens. | "Berry Crunch going from 480 to 600 grams. Gemini reads the email and names the logos; the rules and the arithmetic do the regulation." (Rules mode: "This is rules mode; with a Gemini key, Gemini adds extraction, ripple suggestions and logo labelling.") |
 | 0:22 | Tab 1: hover the highlighted email text and the green "quote verified" badges; point at "5 of 5 quotes verified verbatim". | "Each change is tied to the exact words in the email. If a quote or value is not there, it is flagged." |
 | 0:35 | Point at the chips: 5 changes requested, 12 found beyond the email, conflicts. Click tab **3 - Revision brief**. Click the row **R6** (Net quantity - placement). Artwork zooms to the front panel, dashed zone. | "Five requested, twelve found beyond the email. Net quantity is only on the back; FDA rules want it on the front, bottom thirty percent, at least three-sixteenths of an inch. The dashed box is that zone." |
 | 0:55 | In the detail card, point at Reason, Source and Evidence. | "Every row has a reason, a cited source, evidence and a confidence." |

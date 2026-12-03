@@ -1,7 +1,7 @@
 """Extract structured change requests from a packaging change-request email.
 
 Two paths:
-  * LLM (default): Claude extracts every requested change; output is validated.
+  * LLM (default): Gemini extracts every requested change; output is validated.
   * Rules fallback: regexes tuned on common phrasing ("from X to Y", "the X is
     now Y", "replacing the X with Y", `remove the line "..."`, "leave that
     empty").  It is a FALLBACK tuned on the sample email's style, not a general
@@ -196,7 +196,9 @@ unchanged ("keep the barcode as is", "do not change the oil"); it is recorded bu
 "Marketing copy", "Barcode".
 - current_value_hint: what the email says the item is today (e.g. "480 g", "honey"); null \
 if the email does not say. new_value: the requested new value; null for hold or removal \
-without replacement. Both must use words that appear in the email; never invent values.
+without replacement. Both must use words that appear in the email; never invent values. \
+new_value is only the value to print: drop qualifiers such as "only", "now", "instead" \
+("the oil is now sunflower oil only" -> "sunflower oil").
 - source_quote: copy the shortest exact clause from the email that supports the change, \
 character for character. Never paraphrase.
 - Do NOT infer unrequested or knock-on changes (regulatory or derived consequences are \
@@ -204,9 +206,22 @@ handled elsewhere). Only what the email asks for.
 - confidence is 0 to 1. Put anything ambiguous in unclear_points rather than guessing."""
 
 
+_QUALIFIER = re.compile(r"^(?:only|just|now)\s+|\s+(?:only|now|instead)$", re.I)
+
+
+def _strip_qualifiers(element: str, value: str | None) -> str | None:
+    """'sunflower oil only' -> 'sunflower oil'. Copy/text values are left verbatim."""
+    if not value or any(w in element.lower() for w in ("copy", "text", "claim", "line")):
+        return value
+    prev = None
+    while prev != value:
+        prev, value = value, _QUALIFIER.sub("", value).strip()
+    return value or prev
+
+
 def _llm_extract(email_text: str) -> EmailExtraction | None:
     res = llm.call_structured(_SYSTEM, f"EMAIL:\n\n{email_text}", _LLMExtraction,
-                              effort="medium", cache_key_extra="email_extract_v2")
+                              effort="medium", cache_key_extra="email_extract_v3")
     if res is None or not res.changes:
         return None
     changes: list[ChangeRequest] = []
@@ -221,7 +236,7 @@ def _llm_extract(email_text: str) -> EmailExtraction | None:
             continue
         changes.append(ChangeRequest(
             id=f"E{len(changes) + 1}", element=c.element, action=c.action,
-            current_value_hint=c.current_value_hint, new_value=c.new_value,
+            current_value_hint=c.current_value_hint, new_value=_strip_qualifiers(c.element, c.new_value),
             source_quote=c.source_quote,
             confidence=max(0.0, min(1.0, c.confidence)), notes=c.notes))
     verified, extra = verify_changes_ex(email_text, changes)

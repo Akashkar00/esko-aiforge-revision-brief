@@ -18,7 +18,7 @@ Deterministic. No model.
 - `find_text_ex` locates a string on the artwork with number-aware matching: a query that starts or ends with a digit may not be a fragment of a longer number.
 
 ### 2. Email extraction (`app/email_parser.py`)
-- LLM path (when credentials exist): Claude with a JSON schema returns changes, each with action (replace, remove, add, hold, keep), current and new value, a source quote and a confidence. "Keep" (explicit "leave X as is") is recorded as an unclear point, not as a change. The prompt forbids inferring knock-on changes.
+- LLM path (when a Gemini API key exists): Gemini with a JSON schema returns changes, each with action (replace, remove, add, hold, keep), current and new value, a source quote and a confidence. "Keep" (explicit "leave X as is") is recorded as an unclear point, not as a change. The prompt forbids inferring knock-on changes.
 - Rules fallback: a regex extractor for quoted replacements, pack-size changes, ingredient and sweetener swaps, and "leave the barcode empty". It respects negation ("do not change X").
 - Verification, applied to both paths: the quote must appear in the email (words and numbers in order; curly quotes, spacing, case and `480 g` vs `480g` normalised). The new and current values must be found in the email (value grounding). A failure sets `quote_verified` or `value_grounded` to false and caps confidence at 0.3.
 
@@ -30,8 +30,8 @@ openpyxl reads the content sheet into `SpecSheet`: labelled fields plus the nutr
 - Computations in Python: grams to oz and lb-oz (decimals at most 2, rounded down), servings rounding, PDP area and the minimum type height band from 21 CFR 101.7(i), percent-DV checks, sugar and animal-ingredient word lists, ingredient list edits (replace, remove, insert near an anchor).
 - Conflict detectors: spec vs artwork field comparison, claim vs recipe (NO ADDED SUGAR vs sugar ingredients, vegan claim vs honey), barcode vs print readiness, net quantity missing from the PDP, hidden text, "may contain" listing an actual ingredient, implausible nutrition values.
 - Locations come only from `app/locate.py` and the element geometry.
-- LLM ripple pass (optional): Claude receives the visible elements not already covered, the changes and the existing rows, and returns additional impacts. Each must name an existing `element_id`; others are dropped. Resulting rows are tagged `ai_suggested`, source `ai`, confidence capped at 0.6, status `needs_input`.
-- Logo labelling (`app/vision.py`, optional): Claude vision names cropped marks (brand logo, certification marks) so the do-not-change list is readable. Labels under 0.6 confidence are ignored.
+- LLM ripple pass (optional): Gemini receives the visible elements not already covered, the changes and the existing rows, and returns additional impacts. Each must name an existing `element_id`; others are dropped. Resulting rows are tagged `ai_suggested`, source `ai`, confidence capped at 0.6, status `needs_input`.
+- Logo labelling (`app/vision.py`, optional): Gemini vision names cropped marks (brand logo, certification marks) so the do-not-change list is readable. Labels under 0.6 confidence are ignored.
 
 ### 5. Questions and answers
 Anything undecidable becomes a `Question` with options, a one-sentence reason with citation, and the rows it affects. Answers are applied by re-running `analyze(..., answers=...)`: rows change status (needs input to proposed), new values are filled in (for example a chosen serving size gives the servings count), and a decision already made by the reviewer is kept by stable row key and flagged "changed since your decision" if the row moved.
