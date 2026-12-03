@@ -1,0 +1,10 @@
+.venv/
+.cache/
+__pycache__/
+*.pyc
+.env
+outputs/
+inputs/*.pdf
+inputs/*.xlsx
+inputs/*.png
+research/site_imgs/
