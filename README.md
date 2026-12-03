@@ -64,7 +64,7 @@ The barcode row's reason and conflict C1 cite the GS1 "Declared Net Content" rul
 | Alt case a: 750 g, drop coconut sugar, "keep the barcode" | pass (10 checks) |
 | Alt case b: replace sunflower seeds with pumpkin seeds | pass (5 checks) |
 | Do-not-change violations | 0 |
-| Unit tests | 79 passed |
+| Unit tests | 84 passed |
 
 Alt case a shows the rules generalise: the barcode still goes to HOLD even though the email says "keep it", because a net content change needs a new GTIN. No sample value (600, date syrup, honey) leaks into the 750 g brief.
 
