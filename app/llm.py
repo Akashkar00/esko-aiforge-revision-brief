@@ -7,7 +7,7 @@ Results are cached on disk so demos are deterministic and replayable offline.
 Env:
   ESKO_LLM_MODEL      model id (default claude-opus-5-5)
   ESKO_LLM_OFFLINE=1  never call the API, serve cache only
-  ESKO_LLM_CACHE_DIR  cache directory (default .cache/llm)
+  ESKO_LLM_CACHE_DIR  cache directory (default <project root>/.cache/llm)
 """
 from __future__ import annotations
 
@@ -36,7 +36,8 @@ def _offline() -> bool:
 
 
 def _cache_dir() -> Path:
-    return Path(os.environ.get("ESKO_LLM_CACHE_DIR") or ".cache/llm")
+    env = os.environ.get("ESKO_LLM_CACHE_DIR")
+    return Path(env) if env else Path(__file__).resolve().parents[1] / ".cache" / "llm"
 
 
 def _cache_path(model: str, system: str, user: Any, schema: type[BaseModel],
