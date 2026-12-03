@@ -1,0 +1,128 @@
+# Artwork Change Brief
+
+Turns a packaging change-request email and the carton's artwork PDF into a verified, cited revision brief and an annotated proof. It lists what the email asked for and what it did not mention but still forces someone to change, and it asks instead of guessing.
+
+Built for the Esko AIForge hackathon, Problem 1. Sample: Dancing Fish "Berry Crunch" granola, 480 g to 600 g.
+
+![Architecture](docs/architecture.png)
+
+| Email to changes | Revision brief with artwork highlight | Annotated proof |
+|---|---|---|
+| ![email](docs/screenshot_email.png) | ![brief](docs/screenshot_brief.png) | ![proof](docs/screenshot_proof.png) |
+
+## What it finds
+
+On the sample (rules-only run): 5 changes requested, 12 more derived, 8 conflicts, 7 pre-existing issues noticed, 11 questions, 19 elements on a do-not-change list.
+
+**Requested in the email (5)**
+
+1. Net quantity `480g` to `600g`, written as `NET WT 21.16 OZ (1 LB 5.16 OZ) 600g` (21 CFR 101.7(d), (j)(1)).
+2. Oil: `Vegetable Oil (Rapeseed and Sunflower...)` to Sunflower Oil.
+3. Honey (1%) to Date Syrup.
+4. Marketing copy replaced. Fit check: the new line needs about 4 lines where 3 exist.
+5. Barcode left empty: kept as a placeholder with its quiet zone, status HOLD.
+
+**Not in the email, derived from it (12)**
+
+| Row | Finding | Basis |
+|---|---|---|
+| R6 | Net quantity is only on the back panel. It belongs on the PDP, bottom 30 %, at least 3/16 in (PDP area 31.8 sq in). | 21 CFR 101.7(e),(f),(i)(3) |
+| R7, R8 | Servings: about 7 at 85 g or 10 at the 60 g RACC. The current serving size line has no unit or household measure. | 101.9(b)(8)(i), 101.12 Table 2 |
+| R9 | Every Nutrition Facts value must be recalculated for the new recipe. | 101.9 |
+| R10 | `Incl. 0g Added Sugars` is wrong once syrup is in the formula. | 101.9(c)(6)(iii) |
+| R11 | The NO ADDED SUGAR badge on the top panel must go (date syrup, plus coconut sugar already present). | 101.60(c)(2) |
+| R12 | UK-style %RI icons on the back disagree with the US panel and change with the recipe. | 101.9 |
+| R13 | Ingredient order by weight and the 79 % oat figure need re-checking. | 101.4(a) |
+| R14 | USDA Organic claim: are the new oil and syrup organic? | 7 CFR 205.301(b), 205.303(b)(1), 205.606 |
+| R15 | Does the 25 % larger fill fit the existing carton, or is there a new dieline? | Packaging engineering check |
+| R16 | Content sheet fields to update (12 listed), including the BPN. | Content sheet |
+| R17 | Dietary statement: honey is gone, so "Suitable for Vegans" can stay, but the content sheet says "vegetarians". | vegan.org, content sheet |
+
+The barcode row also cites the GS1 "Declared Net Content" rule: a net content change needs a new GTIN.
+
+**Conflicts raised as questions, not decided silently:** barcode empty vs print-ready (HOLD); honey 9 % in the content sheet vs 1 % on the artwork; content sheet and artwork disagree on the ingredient list, sodium and total carbohydrate; "vegetarians" vs "Vegans"; NO ADDED SUGAR vs sugar ingredients.
+
+**Noticed, out of scope, not changed:** 8 servings x 85 g is 680 g, not 480 g; 45 mg cholesterol on a vegan product; printed %DV disagree with the amounts; calories do not match the macros; "may contain almonds, pecans, walnuts" while they are ingredients; a hidden UK nutrition table under the US panel (text that exists in the PDF but is covered); net quantity missing from the PDP.
+
+## Why you can trust it
+
+- **Quotes are verified.** Every extracted change carries a quote whose words and numbers must appear in the email in order. Cosmetic differences (curly quotes, spacing, `480 g` vs `480g`) are normalised; altered words or numbers fail. A failed quote, or a value that is not in the email, caps confidence at 0.3 and the UI flags it.
+- **Geometry is deterministic.** Text, bounding boxes, panels, layers and hidden text come from the PDF itself (PyMuPDF text trace, optional-content layers, paint order). The model never decides where something is.
+- **Number-aware matching.** `480g` will not match inside `4800g` or `1.480`, and a current value is located on a real artwork span or the row says so.
+- **Rulebook with citations.** Derived rows come from a YAML rulebook (`app/rules/impact_rules.yaml`) that cites the CFR, GS1 or USDA section. Arithmetic (oz, servings, type height) is Python, not model output.
+- **It asks.** Anything it cannot decide becomes a question with options and the reason it is asked. Open rows are `needs_input`; the barcode is `hold`. Export warns about every TBC and HOLD row.
+- **AI is additive and bounded.** AI-suggested rows are tagged, confidence is capped at 0.6, they must reference an element id that exists on the artwork, and they start as needs-input.
+- **Human in control.** Accept, edit or reject each row. The audit JSON records decisions, answers, input hashes and AI status.
+- **Evaluated.** `evals/expected_brief.yaml` was written from the plan and eCFR text, before the code. Results below.
+
+| Check | Result |
+|---|---|
+| Sample answer key (explicit 5, derived 11, conflicts 4, keep 11, noticed 5) | 36/36 |
+| Junk-brief self-test (16 keyword-dump rows through the same matcher) | 1/36 (3 %, must stay under 40 %) |
+| Alt case a: 750 g, drop coconut sugar, "keep the barcode" | pass (10 checks) |
+| Alt case b: replace sunflower seeds with pumpkin seeds | pass (5 checks) |
+| Do-not-change violations | 0 |
+| Unit tests | 76 passed |
+
+Alt case a shows the rules generalise: the barcode still goes to HOLD even though the email says "keep it", because a net content change needs a new GTIN. No sample value (600, date syrup, honey) leaks into the 750 g brief.
+
+## Quickstart
+
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync
+# put artwork.pdf and content_sheet.xlsx in inputs/ (see inputs/README.md); inputs/email.txt is included
+uv run streamlit run app/ui.py                 # web UI
+uv run python -m app.impact --no-llm           # CLI, prints the brief, writes outputs/brief.json
+uv run pytest -q                               # tests (about 90 s)
+uv run python evals/run_eval.py                # eval vs answer key (+ junk self-test, alt cases)
+uv run python evals/alt_cases.py               # alt cases only
+uv run python docs/make_diagram.py             # regenerate docs/architecture.png
+```
+
+In the UI: leave "Use sample" on, click **Analyze**, then work through the tabs 1 Email to changes, 2 Questions, 3 Revision brief, 4 Export.
+
+## Optional AI setup
+
+By default, with no credentials, the app runs in deterministic rules-only mode and the sidebar says so. With credentials it uses Claude for three things: email extraction, ripple-effect suggestions on elements the rulebook did not cover, and labelling cropped logos and marks.
+
+```bash
+ant auth login            # or: export ANTHROPIC_API_KEY=...
+export ESKO_LLM_MODEL=claude-opus-5-5   # optional; this is the default
+```
+
+Calls use structured JSON output and are cached under `.cache/llm`, so a demo can be replayed offline (`ESKO_LLM_OFFLINE=1` serves the cache only). Any API failure falls back to the rules path. The LLM path has not yet been run live against the API; the numbers above are from the rules-only mode.
+
+## Project layout
+
+```
+app/
+  artwork.py         PDF -> element graph: layers, panels, roles, occlusion, text search
+  email_parser.py    LLM extraction + regex fallback, quote and value verification
+  spec.py            content sheet (xlsx) parser
+  impact.py          rulebook engine, computations, conflict detectors, LLM ripple, CLI
+  rules/impact_rules.yaml   triggers, effects, questions, findings, citations
+  locate.py          current value -> artwork element and bbox
+  llm.py, vision.py  Claude client (structured output, cache, fallback), logo labelling
+  models_*.py        pydantic data contracts
+  export.py, proof.py   XLSX / PDF / audit JSON, annotated proof
+  ui.py              Streamlit review UI
+evals/               answer key, eval runner, alt cases
+tests/               pytest suite
+research/            eCFR extracts and regulatory notes
+docs/                ARCHITECTURE.md, SUBMISSION.md, DEMO_SCRIPT.md, diagram + screenshots
+```
+
+## Limitations
+
+- Built and tested on one carton. Element roles come from keyword heuristics in `app/artwork.py` (`PRODUCT_CONFIG` holds the sample's product strings); another carton may need that table edited. Single-page PDFs with a `DESIGN` layer work best; there is a layer-name fallback.
+- The rulebook covers net quantity, ingredient and sweetener changes, copy replacement and barcode holds. Other change types are extracted and located but get few derived rows.
+- US (FDA, USDA, GS1) rules only. The citations were read from eCFR text as of 2026-12-01 and encoded by us; some interpretations (rounding oz down, 85 g vs the 60 g RACC) are flagged "confirm with regulatory".
+- The brief proposes edits; it does not change the artwork file. The annotated proof marks locations only.
+- Mixed-case type height is computed from font size with an estimated x-height ratio; verify on the proof.
+- The live LLM path is untested (no credentials during development); cached replay depends on a prior live run.
+
+## Regulatory disclaimer
+
+This is a working tool for preparing a brief, not legal advice. Every regulatory rule, wording and number it proposes must be confirmed by your regulatory team before artwork is released.
