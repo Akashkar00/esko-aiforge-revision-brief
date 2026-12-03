@@ -85,6 +85,14 @@ def title_case(s: str) -> str:
                     for w in s.split())
 
 
+NO_CHANGE_FLAG = "Rules fallback recognised no change; manual review required"
+
+
+def _clean_answer(a):
+    """Answer text for display: drop the '[recommended]' marker carried by the option label."""
+    return re.sub(r"\s*\[recommended\]", "", a, flags=re.I).strip() if isinstance(a, str) else a
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
@@ -415,11 +423,11 @@ class _Analyzer:
         a = self.c.answers.get(qid)
         q = self.c.questions.get(qid)
         if not a or q is None:
-            return a, None, False
+            return _clean_answer(a), None, False
         i, exact = match_option(q.options, a)
         if i is None:
-            return a, None, False
-        return a, self._omap[qid][i], exact
+            return _clean_answer(a), None, False
+        return _clean_answer(a), self._omap[qid][i], exact
 
     def free_text(self, qid: str) -> str:
         """The part of an answer that is the user's own words (empty when an option was picked as is)."""
@@ -447,7 +455,7 @@ class _Analyzer:
                 status = "needs_input"
         if primary_q and self.c.answers.get(primary_q) and category == "derived":
             evidence.append(f"Rule citation retained: {source}")
-            source = f"User answer: {self.c.answers[primary_q]}"
+            source = f"User answer: {_clean_answer(self.c.answers[primary_q])}"
             source_type = "user"
         row = BriefRow(id=key, key=key, element=element, current_value=current, new_value=new,
                        location=location, rects=[tuple(r) for r in rects], reason=reason,
@@ -599,8 +607,8 @@ class _Analyzer:
         """Every unclear point from the parser becomes a free-text question (nothing disappears)."""
         n = 0
         for p in self.c.ext.unclear_points:
-            if p in self.c.consumed_unclear:
-                continue
+            if p in self.c.consumed_unclear or p == NO_CHANGE_FLAG:
+                continue  # the generic "nothing recognised" note is a warning flag (meta), not a question
             n += 1
             self.ask(f"Q_UNCLEAR_{n}", "", tmpl="Q_UNCLEAR", unclear_point=f"\"{_norm(p)}\"")
 
@@ -1579,7 +1587,8 @@ class _Analyzer:
             self.ask(qid, "D8")
             a, idx = self.ans(qid)
             if a:
-                new = f"Per answer — {a}. Proposed full statement: {v['ing_new_text']}"
+                how = "kept in the replaced ingredient's position" if idx == 0 else f"per your answer: {a}"
+                new = f"Order {how}; percentage TBC. Proposed full statement: {v['ing_new_text']}"
             else:
                 new = f"{new}. Proposed full statement for the designer: {v['ing_new_text']}"
         else:
@@ -2493,6 +2502,7 @@ def analyze(pdf_path: str | Path, email_text: str, spec_path: str | Path | None 
               "inputs": {"artwork": pdf_path, "content_sheet": str(spec_path) if spec_path else None,
                          "email_chars": len(email_text)},
               "unclear_points": ext.unclear_points, "answers": dict(ctx.answers),
+              "no_change_recognised": NO_CHANGE_FLAG in ext.unclear_points,
               "artwork_warnings": list(art.warnings),
               "ungrounded_changes": [c_.id for c_ in ext.changes if not c_.value_grounded],
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
