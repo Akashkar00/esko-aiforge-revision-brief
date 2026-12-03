@@ -137,7 +137,7 @@ box(250, 300, 280, 84, "Logo and mark labelling",
 box(250, 410, 280, 84, "Email extraction",
     ["Claude structured output: changes with verbatim quotes."], AI, "AI")
 box(250, 508, 280, 100, "Fallback and verification",
-    ["Regex extractor when no AI. Every quote must be a substring; values must appear in the email."],
+    ["Regex extractor when no AI. Quotes checked against the email as a normalised word sequence (numbers must match)."],
     DET, "deterministic")
 box(250, 630, 280, 84, "Spec parser", ["openpyxl: fields, nutrition by basis."], DET, "deterministic")
 

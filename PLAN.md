@@ -1,5 +1,7 @@
 # Esko AIForge — Problem 1: Artwork Change Request → Revision Brief
 
+> Planning/research notes from day 1; some figures were refined later (e.g. 21.16 OZ, PDP 31.8 sq in). README.md and the code are authoritative.
+
 > **Deadline: TODAY, 3 Dec 2026, 11:59 PM IST** (virtual round). Results 4 Dec, campus round (10-min demo + 5-min Q&A) on 7 Dec.
 > Plan written at 11:26 IST, which leaves about 12.5 h. Everything below is time-boxed against that.
 

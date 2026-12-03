@@ -38,7 +38,7 @@ On the sample (rules-only run): 5 changes requested, 12 more derived, 8 conflict
 | R16 | Content sheet fields to update (12 listed), including the BPN. | Content sheet |
 | R17 | Dietary statement: honey is gone, so "Suitable for Vegans" can stay, but the content sheet says "vegetarians". | vegan.org, content sheet |
 
-The barcode row also cites the GS1 "Declared Net Content" rule: a net content change needs a new GTIN.
+The barcode row's reason and conflict C1 cite the GS1 "Declared Net Content" rule: a net content change needs a new GTIN.
 
 **Conflicts raised as questions, not decided silently:** barcode empty vs print-ready (HOLD); honey 9 % in the content sheet vs 1 % on the artwork; content sheet and artwork disagree on the ingredient list, sodium and total carbohydrate; "vegetarians" vs "Vegans"; NO ADDED SUGAR vs sugar ingredients.
 
@@ -62,7 +62,7 @@ The barcode row also cites the GS1 "Declared Net Content" rule: a net content ch
 | Alt case a: 750 g, drop coconut sugar, "keep the barcode" | pass (10 checks) |
 | Alt case b: replace sunflower seeds with pumpkin seeds | pass (5 checks) |
 | Do-not-change violations | 0 |
-| Unit tests | 76 passed |
+| Unit tests | 79 passed |
 
 Alt case a shows the rules generalise: the barcode still goes to HOLD even though the email says "keep it", because a net content change needs a new GTIN. No sample value (600, date syrup, honey) leaks into the 750 g brief.
 
