@@ -4,6 +4,8 @@ Turns a packaging change-request email and the carton's artwork PDF into a verif
 
 Built for the Esko AIForge hackathon, Problem 1. Sample: Dancing Fish "Berry Crunch" granola, 480 g to 600 g.
 
+**Live demo:** https://esko-artwork-change-brief.streamlit.app (Streamlit Community Cloud, live Gemini). Leave "Use sample" on and click **Analyze**. The app may take about 30 s to wake if it has been idle.
+
 ![Architecture](docs/architecture.png)
 
 | Email to changes | Revision brief with artwork highlight | Annotated proof |

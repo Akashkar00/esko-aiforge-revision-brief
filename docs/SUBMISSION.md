@@ -38,6 +38,7 @@ A packaging change request usually arrives as a short email: "480 g to 600 g, su
 - Run the live Gemini path on more varied emails, where the regex fallback is weakest; add a second sample from another category.
 
 ## Links
+- Live demo: https://esko-artwork-change-brief.streamlit.app
 - Repository: https://github.com/Akashkar00/esko-aiforge-revision-brief
 - Architecture: `docs/ARCHITECTURE.md`, `docs/architecture.png`
 - Demo recording: add link here
