@@ -1,0 +1,23 @@
+{
+  "changes": [
+    {
+      "element": "Ingredient: oats",
+      "action": "replace",
+      "current_value_hint": "oats",
+      "new_value": "organic spelt flakes",
+      "source_quote": "switching the oats to organic spelt flakes",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Net quantity",
+      "action": "replace",
+      "current_value_hint": null,
+      "new_value": "400 g",
+      "source_quote": "the pack goes to 400 g",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

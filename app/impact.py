@@ -1,7 +1,8 @@
 """Impact engine: email change requests + artwork (+ content sheet) -> revision Brief.
 
 Deterministic core (geometry from PyMuPDF, rules/citations from app/rules/impact_rules.yaml,
-arithmetic in Python) with an additive LLM ripple pass. Works fully offline (use_llm=False or no
+arithmetic in Python). With AI on, the model proposes the knock-on changes on its own and the rules
+verify each one (verify_ai_impacts); rulebook defaults answer every question that is not essential. Works fully offline (use_llm=False or no
 credentials). Every row/finding carries machine-checkable evidence; locations only ever come from
 app.artwork.find_text_ex / element geometry. No sample value is hard-coded in any text: every
 number, ingredient and panel name in a question, reason or finding is computed from the inputs.
@@ -202,6 +203,23 @@ def _base_name(tok: str) -> str:
     return _norm(re.sub(r"\s*\([^)]*\)", "", tok))
 
 
+def _plural_pat(word: str) -> str:
+    """Regex for a word in singular or plural ('oats' also matches 'Oat Flakes', 'berry' 'Berries')."""
+    w = word.lower()
+    if len(w) > 4 and w.endswith("ies"):
+        stem = w[:-3]
+        return re.escape(stem) + r"(?:y|ies)"
+    if len(w) > 3 and w.endswith("es") and w[-3] in "sxz":
+        stem = w[:-2]
+    elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        stem = w[:-1]
+    else:
+        stem = w
+    if stem.endswith("y") and len(stem) > 3:
+        return re.escape(stem[:-1]) + r"(?:y|ies)"
+    return re.escape(stem) + r"(?:s|es)?"
+
+
 def _no_pct(tok: str) -> str:
     return _norm(re.sub(r"\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)", "", tok))
 
@@ -312,27 +330,37 @@ def new_tokens_index(old_tokens: list[str], new_tokens: list[str], removed: str 
     return min(i, len(new_tokens) - 1) if new_tokens else None
 
 
-# ----------------------------------------------------------------------------- LLM ripple schema
+# ----------------------------------------------------------------------------- AI impact schema
 class _Impact(BaseModel):
-    element_id: str
     title: str
-    new_value: str | None = None
-    reason: str
+    element_ids: list[str] = Field(default_factory=list)
+    scope: str = "artwork"  # artwork | carton | documents
+    what_to_do: str = ""
+    why: str
     confidence: float = 0.5
 
 
-class _RippleOut(BaseModel):
-    additional_impacts: list[_Impact] = Field(default_factory=list)
+class _ImpactsOut(BaseModel):
+    impacts: list[_Impact] = Field(default_factory=list)
 
 
-RIPPLE_SYSTEM = (
-    "You are a packaging-artwork preflight expert. You are given the visible elements of a US food carton "
-    "(id, role, panel, FULL text), the change requests from an email, and the impacts ALREADY found "
-    "(`existing_rows`: the element ids each one touches and the citation it rests on). List ONLY ADDITIONAL "
-    "artwork elements that the changes would force someone to review or edit and that no existing row or "
-    "finding already covers. Each impact must reference an existing element_id from the list, give a "
-    "one-sentence reason, and a new_value only if you are sure of the exact copy. Do not repeat or rephrase "
-    "existing rows. Prefer an empty list to speculation."
+IMPACT_SYSTEM = (
+    "You are a senior packaging-artwork and US food-labelling specialist. A brand manager sent a short change "
+    "request for a US food carton. You get the carton's printed elements (id, role, panel, full text) and the "
+    "changes the email asks for, each with the element ids it edits. Work out the KNOCK-ON changes the email "
+    "does NOT mention but that follow from it: anything a designer or regulatory reviewer would otherwise miss.\n"
+    "Method: go through EVERY printed element one by one and ask 'does any requested change make this text, "
+    "number, claim or mark wrong, incomplete or misplaced?'. Claims, badges, dietary and certification "
+    "statements often become false when a recipe changes; every number derived from weight or recipe "
+    "(servings, nutrition values, percentages, unit conversions) moves with it; legal statements have placement "
+    "and format rules. Also consider things not printed: the physical carton, and internal records such as the "
+    "product specification / content sheet and item codes.\n"
+    "For each impact give: title (name the affected thing first, e.g. 'Servings per container: ...'); "
+    "element_ids (ids from the list; empty only when it is not printed on the carton); scope ('artwork', "
+    "'carton' for the physical box or dieline, 'documents' for records); what_to_do (the concrete edit, exact "
+    "copy only when certain); why (one plain sentence a brand manager understands); confidence 0-1.\n"
+    "Split impacts: one per line, field, claim or mark that changes; never bundle several fields of one panel "
+    "into a single impact. Do NOT list the requested edits themselves. Do not invent element ids."
 )
 
 
@@ -376,6 +404,7 @@ class _Ctx:
     vals: dict = field(default_factory=dict)  # computed values shared across builders
     extra_conflicts: list[Finding] = field(default_factory=list)
     consumed_unclear: set = field(default_factory=set)
+    auto: dict = field(default_factory=dict)  # qid -> answer applied from a rulebook default
 
 
 class _Analyzer:
@@ -429,6 +458,27 @@ class _Analyzer:
             return _clean_answer(a), None, False
         return _clean_answer(a), self._omap[qid][i], exact
 
+    def default_answer(self, qid: str) -> tuple[str, str] | None:
+        """(option text, plain why) of the rulebook default for an asked question, or None (= essential).
+
+        The default names an ORIGINAL option index; it applies only if that option was rendered (its
+        `needs` var is set) and its `when` var, if any, is truthy in the computed values."""
+        q = self.c.questions.get(qid)
+        if q is None:
+            return None
+        spec = self.rules["questions"].get(qid) or self.rules["questions"].get(re.sub(r"_\d+$", "", qid)) or {}
+        cands = spec.get("default") or []
+        if isinstance(cands, dict):
+            cands = [cands]
+        omap = self._omap.get(qid) or []
+        for d in cands:
+            if d.get("when") and not self.c.vals.get(d["when"]):
+                continue
+            if d.get("option") not in omap:
+                continue
+            return q.options[omap.index(d["option"])], fmt(d.get("why", ""), self.c.vals)
+        return None
+
     def free_text(self, qid: str) -> str:
         """The part of an answer that is the user's own words (empty when an option was picked as is)."""
         a, _, exact = self.ans_ex(qid)
@@ -453,6 +503,7 @@ class _Analyzer:
             confidence = min(confidence, 0.3)
             if status == "proposed":
                 status = "needs_input"
+        citation = source if source_type == "rule" else ""
         if primary_q and self.c.answers.get(primary_q) and category == "derived":
             evidence.append(f"Rule citation retained: {source}")
             source = f"User answer: {_clean_answer(self.c.answers[primary_q])}"
@@ -461,7 +512,8 @@ class _Analyzer:
                        location=location, rects=[tuple(r) for r in rects], reason=reason,
                        source=source, source_type=source_type, category=category, status=status,
                        confidence=round(float(confidence), 2), question_ids=qids,
-                       evidence=evidence, element_ids=element_ids, compliance_risk=compliance_risk)
+                       evidence=evidence, element_ids=element_ids, compliance_risk=compliance_risk,
+                       citation=citation)
         self.c.rows.append(row)
         return row
 
@@ -859,9 +911,9 @@ class _Analyzer:
         thing_kw = list(self.consts["sugar_words"]) if sweet else [w for w in re.findall(r"[a-z]+", thing)
                                                                     if w not in stop]
         for kw in hint_kw + thing_kw:
+            pat = r"(?<![a-z])" + _plural_pat(kw) + r"(?![a-z])"
             for t in tokens:
-                if re.search(r"(?<![a-z])" + re.escape(kw) + r"(?![a-z])",
-                             ing_name(t) + " " + t.lower().split("(")[0]):
+                if re.search(pat, ing_name(t) + " " + t.lower().split("(")[0]):
                     return t, f"keyword '{kw}'"
         return None, ""
 
@@ -908,6 +960,16 @@ class _Analyzer:
         v["new_names"] = _join(names)
         v["organic_names"] = _join([f"'{n if n.lower().startswith('organic') else 'Organic ' + n}'"
                                     for n in names])
+        # organic default: a new ingredient inherits the printed organic status of the one it replaces
+        repl_olds = [o.old for o in new_ops if o.op == "replace" and o.old]
+        all_replace = bool(new_ops) and len(repl_olds) == len(new_ops)
+        org_flags = [bool(re.search(r"\borganic\b", t, re.I)) for t in repl_olds]
+        v["inherit_names"] = _join([_base_name(t) for t in repl_olds])
+        v["organic_inherit_plain"] = all_replace and not any(org_flags)
+        # never assume certification: "Organic" is defaulted only when the email itself says so
+        stated_org = [bool(re.search(r"\borganic\b", f"{o.new_name} {o.ch.new_value or ''}", re.I))
+                      for o in new_ops]
+        v["organic_inherit_organic"] = all_replace and all(org_flags) and all(stated_org)
         sw_new = [o for o in new_ops if o.sweet]
         v["new_sweet"] = _join([o.new_name for o in sw_new])
         v["new_sweet_token"] = _join([f"{o.new_name} (TBC%)" for o in sw_new])
@@ -1588,7 +1650,9 @@ class _Analyzer:
             a, idx = self.ans(qid)
             if a:
                 how = "kept in the replaced ingredient's position" if idx == 0 else f"per your answer: {a}"
-                new = f"Order {how}; percentage TBC. Proposed full statement: {v['ing_new_text']}"
+                pct_part = (f"TBC — confirm '{quant}' still holds for the new recipe" if quant and quant != "—"
+                            else "percentages TBC")
+                new = f"Order {how}; {pct_part}. Proposed full statement: {v['ing_new_text']}"
             else:
                 new = f"{new}. Proposed full statement for the designer: {v['ing_new_text']}"
         else:
@@ -1631,7 +1695,9 @@ class _Analyzer:
         if a:
             new = {0: f"Keep organic claims; list the new ingredients as {v['organic_names']} (7 CFR 205.303(b)(1))",
                    1: ("Remove the 'organic' claims and the USDA seal ('made with organic…' at most, 7 CFR 205.301(b)) "
-                       "unless the ingredient is on the National List (7 CFR 205.606)")}.get(idx, f"Per answer — {a}")
+                       "unless the ingredient is on the National List (7 CFR 205.606)"),
+                   2: (f"No change to the organic claims; the new ingredients are listed without 'Organic', like "
+                       f"{v.get('inherit_names') or 'the ingredients they replace'} today")}.get(idx, f"Per answer — {a}")
         if not rects and not eids:
             loc = "Not on artwork as a stand-alone claim (organic wording is in the ingredient list)"
         self.add_row("D9", fx["element"], cur, new, loc, rects, fmt(fx["reason"], v), fx["citation"], "rule",
@@ -1812,6 +1878,7 @@ class _Analyzer:
         v["spec_diet"] = dd["spec"].replace("suitable for ", "Suitable for ") if dd else ""
         v["spec_clause"] = f"; the content sheet says '{v['spec_diet']}'" if dd else ""
         resolved = bool(animal) and not remaining
+        v["vegan_resolved"] = resolved
         v["vegan_state"] = "resolved by this change" if resolved else "NOT resolved by this change"
         gone_names = _join([_base_name(t) for t in animal if t in gone_rep or t in gone_rm])
         v["keep_cert_clause"] = cert_keep + (f" — {gone_names} removed" if resolved else "")
@@ -2378,53 +2445,159 @@ def build_keep(an: _Analyzer, conflicts: list[Finding], noticed: list[Finding]) 
     return items
 
 
-# ----------------------------------------------------------------------------- LLM ripple
-def llm_ripple(an: _Analyzer, email_text: str, conflicts: list[Finding], noticed: list[Finding]) -> list[BriefRow]:
-    """Additional impacts proposed by the LLM. Candidates exclude every element already referenced by a row
-    or a finding; rows start NEEDS_INPUT (explicit acceptance required)."""
+# ----------------------------------------------------------------------------- AI-first indirect changes
+def ai_propose_impacts(an: _Analyzer) -> list[_Impact] | None:
+    """Ask the model, independently of the rulebook, which knock-on changes the email implies.
+
+    The model sees the printed elements and the requested edits only: never the rule-derived rows, so
+    that agreement between the two is real evidence. None = AI unavailable."""
     c, art = an.c, an.art
-    covered = {e for r in c.rows for e in r.element_ids} | set(c.finding_elements)
+    # built from the email only (never from answers), so re-running with answers reuses the same AI call
+    by_change: dict[str, list[str]] = {}
+    for r in c.rows:
+        if r.category == "explicit":
+            by_change.setdefault(r.key.split(".")[0], []).extend(r.element_ids)
     payload = {
         "elements": [{"id": e.id, "role": e.role, "panel": e.panel, "text": e.text}
-                     for e in art.elements if e.visible and e.id not in covered],
-        "changes": [{"id": ch.id, "element": ch.element, "action": ch.action,
-                     "current": ch.current_value_hint, "new": ch.new_value} for ch in c.ext.changes],
-        "existing_rows": [{"element": r.element, "element_ids": r.element_ids, "citation": r.source,
-                           "new_value": r.new_value[:160]} for r in c.rows],
-        "existing_findings": [{"id": f.id, "title": f.title, "citation": f.citation}
-                              for f in conflicts + noticed],
+                     for e in art.elements if e.visible and (e.text or e.kind == "logo")],
+        "requested_changes": [{"element": ch.element, "action": ch.action, "current": ch.current_value_hint,
+                               "new": ch.new_value, "email_quote": ch.source_quote,
+                               "element_ids": sorted(set(by_change.get(ch.id, [])))} for ch in c.ext.changes],
     }
-    res = call_structured(RIPPLE_SYSTEM, json.dumps(payload, ensure_ascii=False), _RippleOut)
-    if res is None:
-        return []
+    res = call_structured(IMPACT_SYSTEM, json.dumps(payload, ensure_ascii=False), _ImpactsOut, effort="medium",
+                          max_tokens=32000)
+    return None if res is None else list(res.impacts)
+
+
+def _words_hit(text: str, words: list[str]) -> bool:
+    t = text.lower()
+    return any(w.lower() in t for w in words)
+
+
+def _first_hit(text: str, words: list[str]) -> int | None:
+    """Position of the earliest keyword in `text` (None = no keyword): the earlier, the more it is the subject."""
+    t = text.lower()
+    pos = [t.find(w.lower()) for w in words if w.lower() in t]
+    return min(pos) if pos else None
+
+
+def _match_rows(imp: "_Impact", valid: list[str], derived: list[BriefRow], kw: dict) -> list[BriefRow]:
+    """Rule rows an AI impact verifies. Per artwork element the AI names: every owning rule row the title
+    names, else the ONE row whose keywords lead the title (else its what_to_do); rows not printed on the artwork
+    (carton, records, a statement still to be added) only when their keyword is in the title."""
+    words = lambda r: kw.get(r.key.split(".")[0], [])  # noqa: E731
     out: list[BriefRow] = []
-    base = len(c.rows)
-    for imp in res.additional_impacts:
-        el = an.els.get(imp.element_id)
-        if el is None or imp.element_id in covered or not imp.reason.strip():
+    for e in valid:
+        owners = [r for r in derived if e in r.element_ids and words(r)]
+        named = [r for r in owners if _first_hit(imp.title, words(r)) is not None]
+        if len(named) > 1:       # the title explicitly names several rows of this element: credit each
+            out += [r for r in named if r not in out]
             continue
+        ranked = []
+        for r in owners:
+            p = _first_hit(imp.title, words(r))
+            if p is not None:
+                ranked.append(((0, p), r))
+            else:
+                p = _first_hit(imp.what_to_do, words(r))
+                if p is not None:
+                    ranked.append(((1, p), r))
+        if ranked:
+            best = min(ranked, key=lambda x: x[0])[1]
+            if best not in out:
+                out.append(best)
+    for r in derived:
+        if not r.element_ids and r not in out and words(r) and _first_hit(imp.title, words(r)) is not None:
+            out.append(r)
+    return out
+
+
+def verify_ai_impacts(an: _Analyzer, impacts: list[_Impact] | None, conflicts: list[Finding]) -> tuple[list[BriefRow], dict]:
+    """Check every AI-proposed impact against the rules.
+
+    - matches a rule-derived row  -> that row is `verified` (AI and rule agree) and carries the AI's words
+    - matches a conflict finding  -> counted as verified (the rule raised it as a question)
+    - restates a requested edit   -> ignored
+    - invented element ids only   -> rejected
+    - anything else               -> a new `ai_only` row: needs human review, confidence capped
+    Rule-derived rows no AI impact matched are `rule_only` (the safety net caught what the AI missed)."""
+    c = an.c
+    derived = [r for r in c.rows if r.category == "derived"]
+    if impacts is None:
+        for r in derived:
+            r.verification = "rules_mode"
+        return [], {"mode": "rules-only"}
+    kw = an.rules.get("ai_match", {})
+    explicit_ids = {e for r in c.rows if r.category == "explicit" for e in r.element_ids}
+    finding_el = c.finding_elements
+    stats = {"mode": "ai", "proposed": len(impacts), "verified": 0, "matched_conflict": 0, "restated": 0,
+             "rejected_invented": 0, "ai_only": 0}
+    hits: dict[str, list[_Impact]] = {}
+    ai_rows: list[BriefRow] = []
+    covered_new: set[str] = set()
+    for imp in impacts:
+        if not imp.why.strip():
+            continue
+        given = list(imp.element_ids)
+        valid = [e for e in given if e in an.els]
+        if given and not valid and imp.scope == "artwork":
+            stats["rejected_invented"] += 1
+            continue
+        matched = _match_rows(imp, valid, derived, kw)
+        if matched:
+            stats["verified"] += 1
+            for r in matched:
+                hits.setdefault(r.key, []).append(imp)
+            continue
+        if any(e in finding_el for e in valid):
+            stats["matched_conflict"] += 1
+            continue
+        rest = [e for e in valid if e not in explicit_ids]
+        if valid and not rest:
+            stats["restated"] += 1
+            continue
+        target = [e for e in rest if e not in covered_new]
+        if not target:
+            stats["restated"] += 1
+            continue
+        el = an.els[target[0]]
         rects, loc = locate_element(el)
         if el.text and el.kind == "text":
-            rects2, loc2 = an.el_rects(el)
-            rects, loc = rects2, loc2
-        n = len(out) + 1
-        row = BriefRow(
-            id=f"R{base + n}", key=f"AI{n}", element=imp.title or role_label(el),
-            current_value=_norm(el.text), new_value=imp.new_value or "TBC — AI-suggested review",
-            location=loc, rects=[tuple(r) for r in rects], reason=imp.reason,
-            source=f"AI ripple analysis ({llm_status().get('model', 'llm')})", source_type="ai",
-            category="derived", status="needs_input",
-            confidence=min(float(imp.confidence), MIN_AI_CONFIDENCE_CAP),
-            evidence=[f"LLM referenced element {el.id} ({el.role}, {el.panel}) — exists on artwork",
-                      "AI-suggested: not rule-derived; explicit acceptance required before it enters the brief"],
-            ai_suggested=True, element_ids=[el.id])
-        covered.add(el.id)
-        out.append(row)
-    return out
+            rects, loc = an.el_rects(el)
+        n = len(ai_rows) + 1
+        model = llm_status().get("model", "llm")
+        ai_rows.append(BriefRow(
+            id=f"AI{n}", key=f"AI{n}", element=imp.title or role_label(el),
+            current_value=_norm(el.text) or role_label(el),
+            new_value=imp.what_to_do.strip() or "TBC — review (AI-suggested)",
+            location=loc, rects=[tuple(r) for r in rects], reason=imp.why.strip(),
+            source=f"AI ({model}): no rule backs this suggestion", source_type="ai", category="derived",
+            status="needs_input", confidence=min(float(imp.confidence), MIN_AI_CONFIDENCE_CAP),
+            evidence=[f"AI referenced element {el.id} ({el.role}, {el.panel}), which exists on the artwork",
+                      "No rule in the rulebook confirms it: a person must accept it before it enters the brief"],
+            ai_suggested=True, element_ids=[el.id], verification="ai_only",
+            plain_reason=an.rules.get("plain", {}).get("AI", ""), ai_note=imp.why.strip()))
+        covered_new.update(target)
+        stats["ai_only"] += 1
+    for r in derived:
+        found = hits.get(r.key)
+        if found:
+            r.verification = "verified"
+            r.ai_note = found[0].why.strip()
+            r.evidence.append(f"AI found this independently: “{found[0].title}: {found[0].why.strip()}”")
+        else:
+            r.verification = "rule_only"
+            r.evidence.append("The AI did not flag this one; the rulebook caught it")
+    stats["rows_verified"] = sum(1 for r in derived if r.verification == "verified")
+    stats["rows_rule_only"] = sum(1 for r in derived if r.verification == "rule_only")
+    return ai_rows, stats
 
 
 # ----------------------------------------------------------------------------- entry point
 _ROW_ORDER = ["D1b", "D1c", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12"]
+ORDER_Q = ["Q_DATE_SYRUP", "Q_CARTON", "Q_ORGANIC", "Q_SERVING", "Q_NAS", "Q_NUTRITION", "Q_FOP", "Q_NETQTY_PDP",
+           "Q_VEGAN", "Q_BARCODE", "Q_SPEC_SOURCE"]
+MAX_AUTO_PASSES = 4
 
 
 def _row_rank(r: BriefRow) -> tuple[int, str]:
@@ -2434,8 +2607,41 @@ def _row_rank(r: BriefRow) -> tuple[int, str]:
     return 50 + (int(base[1:]) if base[:1] == "S" and base[1:].isdigit() else 0), r.key
 
 
+def _plain_for(an: _Analyzer, r: BriefRow) -> str:
+    plain = an.rules.get("plain", {})
+    if r.category == "explicit":
+        return plain.get("explicit", "")
+    base = r.key.split(".")[0]
+    tmpl = plain.get(base) or plain.get(re.sub(r"\d+$", "", base)) or ""
+    if tmpl:
+        return fmt(tmpl, an.c.vals)
+    first = re.split(r"(?<=[.!?])\s", r.reason.strip(), maxsplit=1)[0]
+    return first[:200]
+
+
+def _build(art, ext, spec, labels, rules, pdf_path: str, answers: dict[str, str], auto: dict[str, str]):
+    """One deterministic pass with the given answers (user answers override auto ones)."""
+    merged = {**auto, **answers}
+    ctx = _Ctx(art=art, pdf=pdf_path, ext=ext, spec=spec, answers=merged, rules=rules, labels=labels,
+               auto={k: v for k, v in auto.items() if k not in answers})
+    an = _Analyzer(ctx)
+    an.build_explicit()
+    an.build_derived()
+    an.build_unclear()
+    ex = [r for r in ctx.rows if r.category == "explicit"]
+    de = sorted([r for r in ctx.rows if r.category == "derived"], key=_row_rank)
+    ctx.rows = ex + de
+    conflicts, noticed = build_findings(an)
+    return ctx, an, conflicts, noticed
+
+
 def analyze(pdf_path: str | Path, email_text: str, spec_path: str | Path | None = None,
-            answers: dict[str, str] | None = None, use_llm: bool = True) -> Brief:
+            answers: dict[str, str] | None = None, use_llm: bool = True, auto_resolve: bool = True) -> Brief:
+    """Brief for an email + artwork (+ content sheet).
+
+    auto_resolve: questions the rulebook can decide (legal requirements, the email's own words, the
+    status quo) are answered with their default, so the person only sees ESSENTIAL questions. Every
+    default is marked answered_by="auto" with a plain reason, and any user answer overrides it."""
     pdf_path = str(pdf_path)
     rules = load_rules()
     art = parse_artwork(pdf_path)
@@ -2448,52 +2654,74 @@ def analyze(pdf_path: str | Path, email_text: str, spec_path: str | Path | None 
                       if lab.confidence >= vision.MIN_LABEL_CONFIDENCE}
         except Exception:  # pragma: no cover - vision is strictly additive
             labels = {}
-    ctx = _Ctx(art=art, pdf=pdf_path, ext=ext, spec=spec, answers=dict(answers or {}), rules=rules,
-               labels=labels)
-    an = _Analyzer(ctx)
-    an.build_explicit()
-    an.build_derived()
-    an.build_unclear()
+    user = {k: v for k, v in (answers or {}).items() if v}
 
-    # fixed row order: explicit (email order), derived in rulebook order
-    ex = [r for r in ctx.rows if r.category == "explicit"]
-    de = sorted([r for r in ctx.rows if r.category == "derived"], key=_row_rank)
-    rows = ex + de
+    # apply rulebook defaults until they are stable (a default can make another question appear)
+    auto: dict[str, str] = {}
+    auto_why: dict[str, str] = {}
+    for _ in range(MAX_AUTO_PASSES):
+        ctx, an, conflicts, noticed = _build(art, ext, spec, labels, rules, pdf_path, user, auto)
+        if not auto_resolve:
+            break
+        nxt, why = {}, {}
+        for qid in ctx.questions:
+            if qid in user:
+                continue
+            d = an.default_answer(qid)
+            if d:
+                nxt[qid], why[qid] = d
+        auto_why = why
+        if nxt == auto:
+            break
+        auto = nxt
+    auto = {k: v for k, v in auto.items() if k in ctx.questions}
+
+    rows = ctx.rows
+    for r in rows:
+        r.plain_reason = r.plain_reason or _plain_for(an, r)
+        # an answer that came from a default is labelled as such, never as the user's
+        for q in r.question_ids:
+            if q in auto and r.source == f"User answer: {_clean_answer(auto[q])}":
+                r.source = f"Auto-resolved: {_clean_answer(auto[q])}"
+                r.source_type = "auto"
+
+    # AI proposes the indirect changes on its own; the rules verify each one
+    ai_stats: dict = {"mode": "rules-only"}
+    ai_rows: list[BriefRow] = []
+    impacts = ai_propose_impacts(an) if use_llm else None
+    ai_rows, ai_stats = verify_ai_impacts(an, impacts, conflicts)
+    rows = rows + ai_rows
     for i, r in enumerate(rows, 1):
         r.id = f"R{i}"
     ctx.rows = rows
 
-    conflicts, noticed = build_findings(an)
-    ai_rows: list[BriefRow] = []
-    if use_llm:
-        ai_rows = llm_ripple(an, email_text, conflicts, noticed)
-        rows = rows + ai_rows
-        ctx.rows = rows
-
     questions = list(ctx.questions.values())
-    order_q = ["Q_NAS", "Q_SERVING", "Q_DATE_SYRUP", "Q_ORGANIC", "Q_CARTON", "Q_NUTRITION", "Q_FOP",
-               "Q_NETQTY_PDP", "Q_VEGAN", "Q_BARCODE", "Q_SPEC_SOURCE"]
-    questions.sort(key=lambda q: order_q.index(q.id) if q.id in order_q else 99)
-    for q in questions:
-        affected = []
-        for r in rows:
-            if q.id in r.question_ids and r.id not in affected:
-                affected.append(r.id)
-        q.affects = affected
-        q.answer = ctx.answers.get(q.id)
+    questions.sort(key=lambda q: ORDER_Q.index(q.id) if q.id in ORDER_Q else 99)
     qids = {q.id for q in questions}
     for f in conflicts + noticed:
         if f.question_id and f.question_id not in qids:
             an.ask(f.question_id, "")
             questions.append(ctx.questions[f.question_id])
             qids.add(f.question_id)
+    for q in questions:
+        q.affects = [r.id for r in rows if q.id in r.question_ids]
+        if q.id in user:
+            q.answer, q.answered_by = user[q.id], "user"
+        elif q.id in auto:
+            q.answer, q.answered_by = auto[q.id], "auto"
+            q.auto_reason = auto_why.get(q.id, "")
+        else:
+            q.answer, q.answered_by = None, None
+        q.essential = an.default_answer(q.id) is None
+    # essential questions first, then the rest in rulebook order
+    questions.sort(key=lambda q: (not q.essential, ORDER_Q.index(q.id) if q.id in ORDER_Q else 99))
 
     keep = build_keep(an, conflicts, noticed)
     try:
         st = llm_status() if use_llm else {"mode": "off", "model": None}
     except Exception:  # pragma: no cover
         st = {"mode": "unavailable", "model": None}
-    llm_used = bool(ai_rows) or bool(labels) or ext.extractor == "llm"
+    llm_used = impacts is not None or bool(labels) or ext.extractor == "llm"
     brief = Brief(
         rows=rows, questions=questions, conflicts=conflicts, noticed=noticed, do_not_change=keep,
         related_documents=list(ctx.vals.get("related_documents", [])),
@@ -2501,7 +2729,9 @@ def analyze(pdf_path: str | Path, email_text: str, spec_path: str | Path | None 
               "model": st.get("model") if llm_used else None, "extractor": ext.extractor,
               "inputs": {"artwork": pdf_path, "content_sheet": str(spec_path) if spec_path else None,
                          "email_chars": len(email_text)},
-              "unclear_points": ext.unclear_points, "answers": dict(ctx.answers),
+              "unclear_points": ext.unclear_points, "answers": dict(user),
+              "auto_answers": {k: _clean_answer(v) for k, v in auto.items()},
+              "auto_resolve": auto_resolve, "ai_impacts": ai_stats,
               "no_change_recognised": NO_CHANGE_FLAG in ext.unclear_points,
               "artwork_warnings": list(art.warnings),
               "ungrounded_changes": [c_.id for c_ in ext.changes if not c_.value_grounded],
@@ -2520,7 +2750,8 @@ def render_markdown(b: Brief) -> str:
     for q in b.questions:
         out.append(f"- **{q.id}** {q.text}\n  - why: {q.why}\n  - options: {q.options}"
                    f"{' (+ free text)' if q.allow_free_text else ''}\n  - affects: {q.affects}"
-                   f"{'  | ANSWER: ' + q.answer if q.answer else ''}")
+                   f"{'  | ANSWER (' + (q.answered_by or '?') + '): ' + q.answer if q.answer else ''}"
+                   f"{'' if q.essential else '  | default available'}")
     out.append(f"\n## Rows ({len(b.rows)})\n")
     out.append("| # | Element | Current value on artwork | New value | Location on artwork | Reason for change | Source |")
     out.append("|---|---|---|---|---|---|---|")
@@ -2551,16 +2782,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--spec", default=str(ROOT / "inputs" / "content_sheet.xlsx"))
     ap.add_argument("--no-spec", action="store_true")
     ap.add_argument("--no-llm", action="store_true")
+    ap.add_argument("--no-auto", action="store_true", help="do not apply rulebook defaults to questions")
     ap.add_argument("--answers", help="JSON file: {question_id: answer}")
     ap.add_argument("--out", default=str(ROOT / "outputs" / "brief.json"))
     a = ap.parse_args(argv)
     answers = json.loads(Path(a.answers).read_text()) if a.answers else None
     spec = None if a.no_spec or not Path(a.spec).exists() else a.spec
-    brief = analyze(a.pdf, Path(a.email).read_text(encoding="utf-8"), spec, answers, use_llm=not a.no_llm)
+    brief = analyze(a.pdf, Path(a.email).read_text(encoding="utf-8"), spec, answers, use_llm=not a.no_llm,
+                    auto_resolve=not a.no_auto)
     print(render_markdown(brief))
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(brief.model_dump_json(indent=2), encoding="utf-8")
-    print(f"\nwrote {a.out}  (llm: {brief.meta['llm_mode']})")
+    ess = [q.id for q in brief.questions if q.essential and not q.answer]
+    print(f"\nwrote {a.out}  (llm: {brief.meta['llm_mode']}; essential open: {ess}; "
+          f"auto-resolved: {sorted(brief.meta.get('auto_answers', {}))}; AI: {brief.meta.get('ai_impacts')})")
     return 0
 
 

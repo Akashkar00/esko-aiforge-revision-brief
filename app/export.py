@@ -20,7 +20,22 @@ DECISIONS = ["Accept", "Edit", "Reject", "Hold", "Needs input"]
 OPEN_DECISIONS = ("Hold", "Needs input")
 
 SOURCE_LABEL = {"email": "Email", "rule": "Rule", "user": "User answer", "spec": "Content sheet",
-                "ai": "AI-suggested"}
+                "ai": "AI-suggested", "auto": "Auto-resolved"}
+FOUND_BY = {"verified": "AI + rule (verified)", "rule_only": "Rule (AI missed it)",
+            "ai_only": "AI only (review)", "rules_mode": "Rule"}
+
+
+def found_by(row: BriefRow) -> str:
+    """Who found the row: the email, or for indirect changes the AI and / or the rulebook."""
+    if row.category == "explicit":
+        return "Email"
+    return FOUND_BY.get(row.verification or "", "Rule")
+
+
+def answer_text(q) -> str:
+    if not q.answer:
+        return "(open)"
+    return (f"{q.answer} (auto-resolved: {q.auto_reason})" if q.answered_by == "auto" else q.answer)
 
 BRIEF_COLUMNS = ["#", "Element", "Current value on artwork", "New value", "Location on artwork",
                  "Reason for change", "Source"]
@@ -174,8 +189,24 @@ def brief_counts(brief: Brief, decisions: dict | None) -> dict[str, int]:
                                and d == "Accept"),
         "reviewed": sum(1 for r, _ in res if is_reviewed(r, decisions)),
         "questions_open": sum(1 for q in brief.questions if not q.answer),
+        "questions_auto": sum(1 for q in brief.questions if q.answered_by == "auto"),
         "conflicts": len(brief.conflicts),
+        # ready for the agency: kept, decided and with a final value (no TBC / HOLD)
+        "ready": sum(1 for r, d in res if d in ("Accept", "Edit") and not is_open(r, decisions)),
+        "awaiting_data": sum(1 for r, d in res if awaiting_data(r, brief, decisions)),
+        "ai_verified": sum(1 for r, _ in res if r.verification == "verified"),
+        "rule_only": sum(1 for r, _ in res if r.verification == "rule_only"),
+        "ai_only": sum(1 for r, _ in res if r.verification == "ai_only"),
+        "legal": sum(1 for r, _ in res if r.category == "derived" and "CFR" in (r.citation or r.source)),
     }
+
+
+def awaiting_data(row: BriefRow, brief: Brief, decisions: dict | None) -> bool:
+    """Open only because a number / document is still to come: every question it depends on is answered."""
+    if not is_open(row, decisions) or resolve(row, decisions)[0] == "Hold":
+        return False
+    answered = {q.id for q in brief.questions if q.answer}
+    return bool(row.question_ids) and set(row.question_ids) <= answered
 
 
 def summary_line(brief: Brief, decisions: dict | None) -> str:
@@ -256,16 +287,18 @@ def brief_to_xlsx(brief: Brief, decisions: dict | None = None) -> bytes:
 
     inc = included_rows(brief, decisions)
     risk = any(getattr(r, "compliance_risk", None) for r, _, _ in inc)
-    sheet("Revision brief", BRIEF_COLUMNS + ["Status", "Confidence"] + (["Compliance risk"] if risk else []),
+    sheet("Revision brief", BRIEF_COLUMNS + ["Status", "Confidence", "Found by", "In short"]
+          + (["Compliance risk"] if risk else []),
           [[r.id, r.element, r.current_value, nv, r.location, r.reason, source_text(r),
-            status_text(r, decisions), round(r.confidence, 2)]
+            status_text(r, decisions), round(r.confidence, 2), found_by(r), r.plain_reason]
            + ([getattr(r, "compliance_risk", None) or ""] if risk else []) for r, dec, nv in inc],
-          [6, 28, 34, 44, 28, 60, 44, 18, 11] + ([40] if risk else []), status_col=7)
+          [6, 28, 34, 44, 28, 60, 44, 18, 11, 22, 50] + ([40] if risk else []), status_col=7)
 
-    sheet("Questions & answers", ["ID", "Question", "Why we ask", "Options", "Answer", "Affects"],
+    sheet("Questions & answers", ["ID", "Question", "Why we ask", "Options", "Answer", "Answered by", "Affects"],
           [[q.id, q.text, q.why, "\n".join(f"- {opt_text(o)}" for o in q.options),
-            q.answer or "(open)", affects_text(brief, q.affects)] for q in brief.questions],
-          [14, 60, 60, 60, 40, 16])
+            answer_text(q), q.answered_by or ("open: essential" if q.essential else "open"),
+            affects_text(brief, q.affects)] for q in brief.questions],
+          [14, 60, 60, 60, 50, 16, 16])
 
     def findings(items):
         return [[f.id, f.title, f.detail, "\n".join(f"- {e}" for e in f.evidence), f.citation or "",
@@ -445,8 +478,8 @@ def brief_to_pdf(brief: Brief, decisions: dict | None = None) -> bytes:
 
     el.append(Paragraph(f"Open questions ({len(open_q)} of {len(brief.questions)})", h2))
     for q in brief.questions:
-        mark = "OPEN" if not q.answer else "ANSWERED"
-        ans = f" <b>Answer:</b> {escape(pdf_safe(q.answer))}" if q.answer else ""
+        mark = "OPEN" if not q.answer else ("AUTO-RESOLVED" if q.answered_by == "auto" else "ANSWERED")
+        ans = f" <b>Answer:</b> {escape(pdf_safe(answer_text(q)))}" if q.answer else ""
         el.append(KeepTogether([Paragraph(f"<b>{escape(pdf_safe(q.id))}</b> [{mark}] "
                                           f"{escape(pdf_safe(q.text))}{ans}", body),
                                 Paragraph(escape(pdf_safe("Why: " + q.why +

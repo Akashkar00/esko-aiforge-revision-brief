@@ -7,7 +7,10 @@ from pydantic import BaseModel, Field
 
 from app.models_artwork import BBox
 
-SourceType = Literal["email", "rule", "user", "spec", "ai"]
+SourceType = Literal["email", "rule", "user", "spec", "ai", "auto"]
+# How an indirect (derived) row was found: the AI proposed it and a rule confirmed it, a rule
+# caught it that the AI missed, or only the AI proposed it (no rule backs it: human review).
+Verification = Literal["verified", "rule_only", "ai_only", "rules_mode"]
 Category = Literal["explicit", "derived"]
 Status = Literal["proposed", "needs_input", "hold", "accepted", "edited", "rejected"]
 
@@ -34,6 +37,13 @@ class BriefRow(BaseModel):
     # set when an answer knowingly keeps a non-compliant state (e.g. net quantity off the PDP,
     # NO ADDED SUGAR kept with sugar ingredients); None otherwise
     compliance_risk: str | None = None
+    # business-language one-liner shown first in the UI (the cited `reason` stays the full text)
+    plain_reason: str = ""
+    # regulation / rule citation behind a derived row (kept even when the source becomes an answer)
+    citation: str = ""
+    # derived rows only: how the row was found (None for rows requested in the email)
+    verification: Verification | None = None
+    ai_note: str = ""  # what the AI said about this impact, when it found it
 
 
 class Question(BaseModel):
@@ -44,6 +54,11 @@ class Question(BaseModel):
     allow_free_text: bool = True
     affects: list[str] = Field(default_factory=list)  # row ids
     answer: str | None = None
+    # "user" = answered by the person, "auto" = a rulebook default the person can override
+    answered_by: Literal["user", "auto"] | None = None
+    # True when no rule or input can decide it: only the business can answer
+    essential: bool = True
+    auto_reason: str = ""  # plain-language reason for the default, when answered_by == "auto"
 
 
 class Finding(BaseModel):

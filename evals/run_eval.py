@@ -17,6 +17,8 @@ Matching (stricter than the YAML header's original description):
   * any produced row that touches a do-not-change element is an ERROR.
   * a junk keyword-dump brief is scored with the same rules and must stay below 40 %.
   * alt-case emails (evals/alt_cases.py) must come out clean.
+  * detection is scored with auto_resolve=False (every question open), so a default cannot hide a miss;
+    a second run checks what the person actually sees with the rulebook defaults on (auto_checks).
 
 Usage: uv run python evals/run_eval.py [--llm]      exit 1 on any failed requirement
 """
@@ -297,6 +299,55 @@ def junk_brief(key: dict) -> Brief:
                  do_not_change=keep)
 
 
+def auto_checks(argv: list[str]) -> list[tuple[str, bool, str]]:
+    """The default product behaviour: rulebook defaults answer every non-essential question."""
+    import alt_cases
+
+    pdf, spec = ROOT / "inputs" / "artwork.pdf", ROOT / "inputs" / "content_sheet.xlsx"
+    email = (ROOT / "inputs" / "email.txt").read_text(encoding="utf-8")
+    b = analyze(pdf, email, spec, use_llm="--llm" in argv)
+    raw = analyze(pdf, email, spec, use_llm=False, auto_resolve=False)
+    ess = [q for q in b.questions if q.essential and not q.answer]
+    auto = [q for q in b.questions if q.answered_by == "auto"]
+    rows = {r.key: r for r in b.rows}
+    ready = [r for r in b.rows if r.status == "proposed"]
+    out: list[tuple[str, bool, str]] = []
+    out.append((f"essential open questions <= 3 (raw state asks {len(raw.questions)})", len(ess) <= 3,
+                str([q.id for q in ess])))
+    out.append(("every essential question has no rulebook default and every auto answer has a reason",
+                all(q.essential for q in ess) and all(q.auto_reason.strip() for q in auto),
+                str([q.id for q in auto if not q.auto_reason.strip()])))
+    out.append(("no default keeps a non-compliant state (no row carries a compliance risk)",
+                not any(r.compliance_risk for r in b.rows), str([r.id for r in b.rows if r.compliance_risk])))
+    out.append(("the barcode stays HOLD under the defaults", bool(rows.get("E5") and rows["E5"].status == "hold"), ""))
+    auto_ids = {q.id for q in auto}
+    lab = [r.id for r in b.rows if r.source_type == "auto" and not (set(r.question_ids) & auto_ids)]
+    out.append(("rows sourced 'Auto-resolved' map to an auto-answered question; none claims 'User answer'",
+                not lab and not any(r.source.startswith("User answer") for r in b.rows), str(lab)))
+    out.append((f"more rows ready to send than in the raw state ({len(ready)} vs "
+                f"{sum(1 for r in raw.rows if r.status == 'proposed')})",
+                len(ready) > sum(1 for r in raw.rows if r.status == "proposed"), ""))
+    over = analyze(pdf, email, spec, use_llm=False,
+                   answers={"Q_SERVING": next(o for o in next(q for q in raw.questions if q.id == "Q_SERVING").options
+                                              if "keep current" in o)})
+    q_s = next(q for q in over.questions if q.id == "Q_SERVING")
+    d2 = next(r for r in over.rows if r.key == "D2")
+    out.append(("a user answer overrides the default (serving 85 g -> 'about 7')",
+                q_s.answered_by == "user" and "about 7" in d2.new_value, d2.new_value))
+    leak = re.compile(r"\{[a-z_]+\}")
+    bad = [f"{r.id}:{r.plain_reason}" for r in b.rows if not r.plain_reason or leak.search(r.plain_reason)]
+    bad += [q.id for q in b.questions if leak.search(q.auto_reason)]
+    for em in (alt_cases.EMAIL_A, alt_cases.EMAIL_B):
+        ba = analyze(pdf, em, spec, use_llm=False)
+        bad += [f"alt:{r.id}" for r in ba.rows if not r.plain_reason or leak.search(r.plain_reason)]
+        bad += [f"alt:{q.id}" for q in ba.questions if leak.search(q.auto_reason)]
+        bad += [f"alt:{q.id}:{q.auto_reason[:50]}" for q in ba.questions
+                if re.search(r"date syrup|(?<![\d.])600(?![\d])", q.auto_reason, re.I)]
+    out.append(("plain reasons and default reasons are filled, with no {placeholder} or sample-value leaks "
+                "(sample + both alt emails)", not bad, str(bad[:6])))
+    return out
+
+
 def score(res: dict) -> tuple[int, int]:
     hit = sum(1 for c in CATS for v in res[c]["match"].values() if v)
     tot = sum(len(res[c]["keys"]) for c in CATS)
@@ -307,7 +358,8 @@ def score(res: dict) -> tuple[int, int]:
 def report(res: dict, brief: Brief, extras: dict) -> tuple[str, bool]:
     lines = ["# Eval report: produced brief vs expected_brief.yaml (strict matcher)", "",
              f"Mode: {brief.meta.get('llm_mode')} | rows: {len(brief.rows)} | conflicts: {len(brief.conflicts)} | "
-             f"noticed: {len(brief.noticed)} | keep: {len(brief.do_not_change)} | questions: {len(brief.questions)}",
+             f"noticed: {len(brief.noticed)} | keep: {len(brief.do_not_change)} | questions: {len(brief.questions)} "
+             "(detection run: defaults off)",
              "", "| Category | Recall | Target | Missed |", "|---|---|---|---|"]
     ok = True
     for cat in CATS:
@@ -332,6 +384,10 @@ def report(res: dict, brief: Brief, extras: dict) -> tuple[str, bool]:
               f"- junk scores {jh}/{jt} = {jh / jt:.0%} (must be < {JUNK_MAX:.0%}) -> "
               f"{'ok' if jh / jt < JUNK_MAX else 'FAIL: matcher is gameable'}"]
     ok &= jh / jt < JUNK_MAX
+    lines += ["", "## Defaults on: what the person sees (auto_resolve=True)"]
+    for desc, passed, detail in extras["auto"]:
+        lines.append(f"- [{'x' if passed else ' '}] {desc}" + (f"  ({detail})" if not passed and detail else ""))
+        ok &= passed
     lines += ["", extras["alt_text"]]
     ok &= extras["alt_ok"]
     lines += ["", "## Matches (key -> produced item)"]
@@ -348,14 +404,14 @@ def main(argv: list[str] | None = None) -> int:
 
     key = yaml.safe_load((ROOT / "evals" / "expected_brief.yaml").read_text(encoding="utf-8"))
     brief = analyze(ROOT / "inputs" / "artwork.pdf", (ROOT / "inputs" / "email.txt").read_text(encoding="utf-8"),
-                    ROOT / "inputs" / "content_sheet.xlsx", use_llm="--llm" in argv)
+                    ROOT / "inputs" / "content_sheet.xlsx", use_llm="--llm" in argv, auto_resolve=False)
     idx = ArtIndex(parse_artwork(ROOT / "inputs" / "artwork.pdf"))
     res = evaluate(brief, key, idx)
     junk_res = evaluate(junk_brief(key), key, idx)
     alt = alt_cases.run_alt_cases()
     extras = {"values": value_checks(brief, res), "violations": keep_violations(brief, key, idx),
               "junk": score(junk_res), "alt_text": alt_cases.format_results(alt),
-              "alt_ok": all(a["ok"] for a in alt)}
+              "alt_ok": all(a["ok"] for a in alt), "auto": auto_checks(argv)}
     text, ok = report(res, brief, extras)
     print(text)
     out = ROOT / "outputs" / "eval_report.md"

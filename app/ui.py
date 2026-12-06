@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from app.artwork import hide_guide_layers, parse_artwork, render_png  # noqa: E402,F401
 from app.email_parser import extract_changes  # noqa: E402
 from app.export import (BRIEF_COLUMNS, DECISIONS, OPEN_DECISIONS, affects_text,  # noqa: E402
-                        brief_counts, build_exports, changed_since_decision, display_state,
+                        awaiting_data, brief_counts, found_by, build_exports, changed_since_decision, display_state,
                         is_reviewed, make_entry, normalize_keys, open_rows, opt_text, resolve, sha256_file,
                         source_text, status_text, summary_line)
 from app.impact import analyze  # noqa: E402
@@ -58,16 +58,19 @@ PREVIEW_PNG = ROOT / "inputs" / "artwork_preview.png"
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "abrief_uploads"
 
 # fixed tab labels (a changing label would reset the selected tab); counts live inside the tabs
-TAB_EMAIL, TAB_QUESTIONS, TAB_BRIEF, TAB_EXPORT = ("1 · Email → changes", "2 · Questions",
-                                                   "3 · Revision brief", "4 · Export")
+TAB_EMAIL, TAB_QUESTIONS, TAB_BRIEF, TAB_EXPORT = ("1 · What the email asks", "2 · Your decisions",
+                                                   "3 · Brief for the agency", "4 · Send")
 TAB_LABELS = [TAB_EMAIL, TAB_QUESTIONS, TAB_BRIEF, TAB_EXPORT]
 
 STATE_ICON = {"Proposed": "•", "Accepted": "✅", "Edited": "✏️", "Rejected": "🚫", "Hold": "⏸",
-              "Needs input": "❓"}
+              "Needs input": "❓", "Awaiting data": "⏳"}
 STATE_PILL = {"Proposed": "mute", "Accepted": "ok", "Edited": "ok", "Rejected": "bad", "Hold": "warn",
-              "Needs input": "warn"}
-SRC_BADGE = {"email": "📧 email", "rule": "📘 rule", "user": "👤 user", "spec": "📄 spec",
-             "ai": "🤖 AI-suggested"}
+              "Needs input": "warn", "Awaiting data": "mute"}
+STATE_SHOW = {"Proposed": "Ready", "Needs input": "Decide", "Awaiting data": "Waiting"}   # short business wording
+SRC_BADGE = {"email": "📧 email", "rule": "📘 rule", "user": "👤 your answer", "spec": "📄 content sheet",
+             "ai": "🤖 AI-suggested", "auto": "⚙️ auto-resolved"}
+FOUND_ICON = {"Email": "Email", "AI + rule (verified)": "AI + rule ✔", "Rule (AI missed it)": "Rule (AI missed)",
+              "AI only (review)": "AI only · check", "Rule": "Rule"}
 DEC_RGB = {"Accept": (217, 38, 38), "Edit": (217, 38, 38), "Needs input": (237, 148, 0),
            "Hold": (128, 51, 184), "Reject": (130, 130, 130)}
 DEC_HEX = {"Accept": "#D92626", "Edit": "#D92626", "Needs input": "#ED9400", "Hold": "#8033B8",
@@ -204,12 +207,16 @@ def src_badge(r: BriefRow) -> str:
 
 
 def state_of(r: BriefRow) -> str:
-    return display_state(r, ss.overrides)
+    st_ = display_state(r, ss.overrides)
+    if st_ == "Needs input" and awaiting_data(r, ss.brief, ss.overrides):
+        return "Awaiting data"      # nothing to decide: a number / document is still to come
+    return st_
 
 
 def state_label(r: BriefRow) -> str:
     st_ = state_of(r)
-    return f"{STATE_ICON[st_]} {st_}" + (" ⚑ changed" if changed_since_decision(r, ss.overrides) else "")
+    return (f"{STATE_ICON[st_]} {STATE_SHOW.get(st_, st_)}"
+            + (" ⚑ changed" if changed_since_decision(r, ss.overrides) else ""))
 
 
 # ============================================================================ sidebar
@@ -272,22 +279,25 @@ if go:
 
 # ============================================================================ landing
 st.markdown("# Artwork Change Brief")
-st.markdown('<div class="subtitle">Turn a change-request email into a verified, cited revision brief '
-            "and an annotated proof. Every row shows where it came from, and the assistant asks "
-            "instead of guessing.</div>", unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Paste the product team\'s email. Get the brief your design agency can '
+            "work from: every change the pack needs, including the ones the email forgot, marked on the "
+            "artwork.</div>", unsafe_allow_html=True)
 
 brief: Brief | None = ss.brief
 if brief is None:
     c1, c2 = st.columns([1.1, 1])
     with c1:
         st.markdown("**How it works**")
-        st.markdown("1. **Email → changes**: each requested change is extracted and its quote is verified "
-                    "word-for-word against the email.\n"
-                    "2. **Questions**: anything the artwork or the rules cannot decide becomes a question, "
-                    "not a guess.\n"
-                    "3. **Revision brief**: explicit changes plus what the email did not mention "
-                    "(regulatory ripple effects), located on the artwork.\n"
-                    "4. **Export**: XLSX + PDF brief, annotated proof PDF and an audit file.")
+        st.markdown("1. **Reads the email**: AI pulls out each requested change and ties it to the exact words.\n"
+                    "2. **Finds what the email forgot**: AI works out the knock-on changes (labels, claims, "
+                    "nutrition, barcode, carton); a rulebook of US labelling rules checks every one and "
+                    "catches what the AI misses.\n"
+                    "3. **Asks only what it cannot know**: obvious answers are filled in for you (and can be "
+                    "changed); you answer the few business questions.\n"
+                    "4. **Sends the brief**: a table for the agency, the artwork with numbered boxes, and an "
+                    "audit trail.")
+        st.caption("Why it matters: a missed knock-on change means a second proof round or a non-compliant "
+                   "pack on shelf.")
         st.info("Click **Analyze** in the sidebar to start" + (" with the sample files." if use_sample else "."),
                 icon="👈")
     with c2:
@@ -303,16 +313,33 @@ cnt = brief_counts(brief, ss.overrides)
 if getattr(ss, "toast", None):
     st.toast(ss.pop("toast"), icon="✅")
 
-# ----------------------------------------------------------------------------- header chips
-rej_note = f'<div class="s">{cnt["rejected"]} rejected</div>' if cnt["rejected"] else ""
+# ----------------------------------------------------------------------------- header: the business picture
+meta = brief.meta or {}
+ai_meta = meta.get("ai_impacts") or {}
+n_rows = cnt["rows"] - cnt["rejected"]
+st.markdown(
+    f'<div class="impact">The email asks for <b>{cnt["requested"]} change{"s" if cnt["requested"] != 1 else ""}</b>. '
+    f'The pack needs <b>{n_rows}</b>: <b>{cnt["derived"]} more</b> the email never mentioned'
+    + (f', {cnt["legal"]} of them US labelling requirements' if cnt["legal"] else "")
+    + ". Missing one means another proof round or a non-compliant pack.</div>", unsafe_allow_html=True)
+dec_sub = (f'<div class="s">{cnt["questions_auto"]} more answered for you</div>' if cnt["questions_auto"] else "")
+ai_sub = ""
+if ai_meta.get("mode") == "ai":
+    ai_sub = (f'<div class="s">AI found {cnt["ai_verified"]}, rules confirmed them · rules caught '
+              f'{cnt["rule_only"]} more' + (f' · {cnt["ai_only"]} AI-only to check' if cnt["ai_only"] else "")
+              + "</div>")
+elif meta.get("llm_mode") is not None:
+    ai_sub = '<div class="s">found by the rulebook (AI off)</div>'
 st.markdown(
     '<div class="chips">'
-    f'<div class="chip"><div class="n">{cnt["requested"]}</div><div class="l">Changes requested</div>{rej_note}</div>'
-    f'<div class="chip"><div class="n">{cnt["derived"]}</div><div class="l">Found beyond the email</div></div>'
-    f'<div class="chip warn"><div class="n">{cnt["questions_open"]}</div><div class="l">Questions open</div></div>'
-    f'<div class="chip bad"><div class="n">{cnt["conflicts"]}</div><div class="l">Conflicts</div></div>'
+    f'<div class="chip ok"><div class="n">{cnt["ready"]}</div><div class="l">Ready for the agency</div></div>'
+    f'<div class="chip warn"><div class="n">{cnt["questions_open"]}</div><div class="l">Decisions needed from you</div>{dec_sub}</div>'
+    f'<div class="chip"><div class="n">{cnt["awaiting_data"]}</div><div class="l">Waiting on numbers</div>'
+    '<div class="s">nutrition / % from the product team</div></div>'
+    f'<div class="chip"><div class="n">{cnt["derived"]}</div><div class="l">Found beyond the email</div>{ai_sub}</div>'
     "</div>", unsafe_allow_html=True)
-meta = brief.meta or {}
+if meta.get("llm_mode") == "llm" and ai_meta.get("mode") != "ai":
+    st.caption("⚠️ The AI did not answer for the knock-on changes this run; the rulebook found them alone.")
 st.caption(f"This brief: **{meta.get('llm_mode', '?')}** · extractor: {meta.get('extractor', '?')}"
            + (f" · model: {meta['model']}" if meta.get("model") else "")
            + f" · generated {str(meta.get('generated_at', ''))[:19].replace('T', ' ')} UTC")
@@ -428,12 +455,15 @@ def _on_free(qid: str, wkey: str) -> None:
 
 
 def cur_vals(q) -> tuple[str | None, str]:
-    """Current (choice, free text) of a question: unsaved draft first, else the applied answer."""
+    """Current (choice, free text) of a question: unsaved draft, else your applied answer, else the
+    auto-resolved default."""
     opts = [opt_text(o) for o in q.options]
     d = ss.draft.get(q.id)
     if d is not None:
         return d.get("choice"), d.get("free", "")
     a = ss.answers.get(q.id)
+    if a is None and q.answered_by == "auto":
+        a = q.answer
     if a is None:
         return None, ""
     return (a, "") if a in opts else (None, a)
@@ -444,55 +474,72 @@ def cur_answer(q) -> str | None:
     return (free or "").strip() or choice or None
 
 
-def recommended(q) -> str | None:
-    opts = [opt_text(o) for o in q.options]
-    if not opts:
-        return None            # free-text-only: leave open
-    return next((o for o in opts if "[recommended]" in o.lower()), None)   # never guess: only explicit
+def collect_answers(qs) -> dict[str, str]:
+    """Your answers only: an auto-resolved default is sent back only if you changed it."""
+    out = {}
+    for q in qs:
+        a = cur_answer(q)
+        if not a:
+            continue
+        if q.answered_by == "auto" and q.id not in ss.answers and a == q.answer:
+            continue
+        out[q.id] = a
+    return out
+
+
+def question_widgets(q) -> None:
+    choice, free = cur_vals(q)
+    if q.options:
+        texts = [opt_text(o) for o in q.options]
+        wkey = f"qa_{ss.run_id}_{q.id}"
+        st.radio("Answer", q.options, index=texts.index(choice) if choice in texts else None,
+                 key=wkey, format_func=lambda o: re.sub(r"\s*\[recommended\]", "", opt_text(o)),
+                 label_visibility="collapsed", on_change=_on_choice, args=(q.id, wkey))
+    if q.allow_free_text or not q.options:
+        wkey = f"qt_{ss.run_id}_{q.id}"
+        st.text_input("Or type your own answer", value=free, key=wkey,
+                      placeholder="optional: type your own answer (overrides the option above)",
+                      on_change=_on_free, args=(q.id, wkey))
 
 
 def tab_questions() -> None:
-    qs = sorted(brief.questions, key=lambda q: -len(q.affects))   # most-affecting first (stable)
+    qs = list(brief.questions)
     if not qs:
-        st.success("Nothing to ask: the email, artwork and rules are consistent.")
+        st.success("Nothing to decide: the email, the artwork and the rules agree.")
         return
-    n_open = sum(1 for q in qs if not q.answer)
-    st.markdown(f"**{n_open} of {len(qs)} questions open** — the assistant could not decide these on its own. "
-                "Unanswered items stay marked TBC in the brief; the most impactful questions come first.")
-    unanswered = [q for q in qs if cur_answer(q) is None and recommended(q)]
-    b1, b2, _ = st.columns([1.2, 1, 2.2])
-    if b1.button(f"Use recommended answers ({len(unanswered)})", type="primary", disabled=not unanswered,
-                 help="Applies only the answers explicitly marked [recommended] to questions you have not "
-                      "answered, then opens the Revision brief. Every other question stays open."):
-        answers = {q.id: a for q in qs if (a := cur_answer(q))}
-        answers.update({q.id: recommended(q) for q in unanswered})
-        if apply_answers(answers, goto=True):
-            st.rerun()
-    for q in qs:
-        choice, free = cur_vals(q)
+    essential = [q for q in qs if q.essential]
+    handled = [q for q in qs if not q.essential]
+    n_open = sum(1 for q in essential if not q.answer)
+    if essential:
+        st.markdown(f"**{n_open} decision{'s' if n_open != 1 else ''} only you can make**"
+                    + (f" (of {len(essential)})" if n_open != len(essential) else "")
+                    + " — the brief marks the affected rows TBC until you answer.")
+    for q in essential:
         with st.container(border=True):
-            applied = ss.answers.get(q.id)
-            st.markdown(f"**{q.id}** · {q.text}" + (f"  {pill('answered', 'ok')}" if applied else ""),
-                        unsafe_allow_html=True)
+            badge = f"  {pill('answered', 'ok')}" if ss.answers.get(q.id) else ""
+            st.markdown(f"**{q.text}**{badge}", unsafe_allow_html=True)
             aff = affects_text(brief, q.affects)
-            st.caption(f"Why we ask: {q.why}" + (f"  ·  Affects: {aff}" if aff else ""))
-            if q.options:
-                texts = [opt_text(o) for o in q.options]
-                wkey = f"qa_{ss.run_id}_{q.id}"
-                st.radio("Answer", q.options, index=texts.index(choice) if choice in texts else None,
-                         key=wkey, format_func=opt_text, label_visibility="collapsed",
-                         on_change=_on_choice, args=(q.id, wkey))
-            if q.allow_free_text or not q.options:
-                wkey = f"qt_{ss.run_id}_{q.id}"
-                st.text_input("Or type your own answer", value=free, key=wkey,
-                              placeholder="optional free text (overrides the option above)",
-                              on_change=_on_free, args=(q.id, wkey))
+            st.caption(f"Why: {q.why}" + (f"  ·  Affects {aff}" if aff else ""))
+            question_widgets(q)
+    if handled:
+        n_auto = sum(1 for q in handled if q.answered_by == "auto")
+        with st.expander(f"Answered for you ({n_auto}) — the law, the email or today's pack decides these. "
+                         "Open to review or change any of them.", expanded=not essential):
+            for q in handled:
+                who = "your answer" if q.answered_by == "user" else "auto-resolved"
+                st.markdown(f'<div class="autoq"><div>{html.escape(q.text)}</div>'
+                            f'<div class="a">→ {html.escape(re.sub(r"\s*\[recommended\]", "", q.answer or "(open)"))} '
+                            f'{pill(who, "ok" if q.answered_by == "user" else "mute")}</div>'
+                            + (f'<div class="w">{html.escape(q.auto_reason)}</div>' if q.answered_by == "auto" else "")
+                            + "</div>", unsafe_allow_html=True)
+                with st.popover("Change"):
+                    st.caption(f"Why we ask: {q.why}")
+                    question_widgets(q)
     c1, c2, _ = st.columns([1, 1, 3])
-    if c1.button("Apply answers", type="primary"):
-        answers = {q.id: a for q in qs if (a := cur_answer(q))}
-        if apply_answers(answers, goto=True):
+    if c1.button("Apply and update the brief", type="primary"):
+        if apply_answers(collect_answers(qs), goto=True):
             st.rerun()
-    if ss.answers and c2.button("Clear all answers"):
+    if ss.answers and c2.button("Reset to defaults"):
         if apply_answers({}, goto=False):
             st.rerun()
 
@@ -609,7 +656,7 @@ def finding_block(f) -> None:
     if f.citation:
         bits.append(f"📎 {f.citation}")
     if f.question_id:
-        bits.append(f"question {f.question_id} (Questions tab)")
+        bits.append(f"question {f.question_id} (Your decisions tab)")
     if bits:
         st.caption(" · ".join(bits))
     st.divider()
@@ -622,17 +669,25 @@ def detail_card(r: BriefRow) -> None:
     qs = ", ".join(r.question_ids)
     risk = getattr(r, "compliance_risk", None)
     chg = (" " + pill("⚑ changed since your decision", "warn")) if changed_since_decision(r, ss.overrides) else ""
+    open_q = [q for q in brief.questions if q.id in r.question_ids and not q.answer]
     st.markdown(
         f'<div class="detail"><b>{html.escape(r.id)} · {html.escape(r.element)}</b> '
-        f'{pill(STATE_ICON[stt] + " " + stt, STATE_PILL[stt])} {pill(src_badge(r))} '
-        f'{pill(f"conf {r.confidence:.0%}")}{chg}'
+        f'{pill(STATE_ICON[stt] + " " + STATE_SHOW.get(stt, stt), STATE_PILL[stt])} '
+        f'{pill(FOUND_ICON.get(found_by(r), found_by(r)))}{chg}'
+        + (f'<div class="plain">{html.escape(r.plain_reason)}</div>' if r.plain_reason else "")
+        + (f'<div class="k">What the AI said</div>{html.escape(r.ai_note)}' if r.ai_note else "")
         + (f'<div class="k">Compliance risk</div><b style="color:#9B2A1F">{html.escape(risk)}</b>' if risk else "")
-        + f'<div class="k">Reason for change</div>{html.escape(r.reason)}'
-        f'<div class="k">Source</div>{html.escape(source_text(r))}'
-        f'<div class="k">Location</div>{html.escape(r.location)}'
-        + (f'<div class="k">Evidence</div><ul style="margin:.1rem 0 0 1rem">{ev}</ul>' if ev else "")
-        + (f'<div class="k">Waiting on</div>{html.escape(qs)} (Questions tab)' if qs and r.status == "needs_input" else "")
+        + f'<div class="k">Where</div>{html.escape(r.location)}'
+        + (f'<div class="k">Waiting on your decision</div>{html.escape("; ".join(q.text for q in open_q))}'
+           if open_q else "")
         + "</div>", unsafe_allow_html=True)
+    with st.expander("Full reason, rule citation and evidence"):
+        st.markdown(f"**Reason for change:** {r.reason}")
+        st.markdown(f"**Source:** {source_text(r)}  ·  {src_badge(r)}  ·  confidence {r.confidence:.0%}")
+        if r.citation and r.citation not in source_text(r):
+            st.markdown(f"**Rule:** {r.citation}")
+        if r.evidence:
+            st.markdown("**Evidence**\n" + "\n".join(f"- {e}" for e in r.evidence))
     with st.form(f"edit_{r.key}_{ss.ver}", border=False):
         c1, c2 = st.columns([1, 3])
         dec = c1.selectbox("Decision", DECISIONS, index=DECISIONS.index(d_now), key=f"dec_{r.key}_{ss.ver}")
@@ -653,9 +708,9 @@ def tab_brief() -> None:
     n_prop = sum(1 for r in brief.rows if resolve(r, ss.overrides)[0] == "Accept"
                  and not is_reviewed(r, ss.overrides))
     t1, t2 = st.columns([1.2, 4])
-    t1.button(f"Accept all proposed ({n_prop})", on_click=accept_all_proposed, disabled=n_prop == 0,
+    t1.button(f"Accept all ready rows ({n_prop})", on_click=accept_all_proposed, disabled=n_prop == 0,
               type="primary", key=f"acc_all_{ss.ver}",
-              help="Marks every row still shown as '• Proposed' as accepted by you.")
+              help="Marks every row shown as '• Ready' as accepted by you.")
     t2.caption(f"{len(brief.rows)} rows · {summary_line(brief, ss.overrides)} · "
                f"{cnt['reviewed']} of {len(brief.rows)} reviewed by you")
     orphans = [k for k in ss.overrides if k not in by_key]
@@ -665,19 +720,20 @@ def tab_brief() -> None:
 
     left, right = st.columns([36, 64], gap="large")
     df = pd.DataFrame([{
-        "#": f"{STATE_ICON[state_of(r)]} {r.id}", "Element": r.element, "Current value on artwork": r.current_value,
-        "New value": resolve(r, ss.overrides)[1], "Location on artwork": r.location,
-        "Decision": state_label(r)} for r in brief.rows])
+        "#": f"{STATE_ICON[state_of(r)]} {r.id}", "What": r.element, "Now on the pack": r.current_value,
+        "Change to": resolve(r, ss.overrides)[1], "Why": r.plain_reason, "Found by": FOUND_ICON.get(found_by(r)),
+        "Status": state_label(r)} for r in brief.rows])
     sel_rows: list[BriefRow] = []
     with right:
-        st.markdown("**Revision brief** · click a row (or several) to see it on the artwork")
+        st.markdown("**Brief for the agency** · click a row (or several) to see it on the artwork")
         cfg = {
-            "#": st.column_config.TextColumn("#", width=66, pinned=True),
-            "Element": st.column_config.TextColumn("Element", width=140),
-            "Current value on artwork": st.column_config.TextColumn("Current value on artwork", width=130),
-            "New value": st.column_config.TextColumn("New value", width=170),
-            "Location on artwork": st.column_config.TextColumn("Location on artwork", width=110),
-            "Decision": st.column_config.TextColumn("Decision", width=118),
+            "#": st.column_config.TextColumn("#", width=58, pinned=True),
+            "What": st.column_config.TextColumn("What", width=110),
+            "Now on the pack": st.column_config.TextColumn("Now on the pack", width=100),
+            "Change to": st.column_config.TextColumn("Change to", width=135),
+            "Why": st.column_config.TextColumn("Why", width=140),
+            "Found by": st.column_config.TextColumn("Found by", width=112),
+            "Status": st.column_config.TextColumn("Status", width=104),
         }
         event = st.dataframe(df, key=f"rows_tbl_{ss.run_id}", on_select="rerun", selection_mode="multi-row",
                              hide_index=True, width="stretch", height="content",
@@ -693,7 +749,7 @@ def tab_brief() -> None:
         # ---- selected-row panel
         if not sel_rows:
             st.caption("Nothing selected: the artwork shows every row. "
-                       "Select a row to zoom to it, then Accept / Edit / Reject.")
+                       "Click a row to zoom to it and accept, edit or reject it.")
         else:
             keys = [r.key for r in sel_rows]
             b1, b2, b3, _ = st.columns([1, 1, 1, 2])
@@ -706,7 +762,7 @@ def tab_brief() -> None:
             detail_card(sel_rows[0])
 
         # the 6 required columns, all together, plus status: what a reviewer expects to see
-        with st.expander("Full brief table — all required columns (Reason & Source included)"):
+        with st.expander("Full brief table (as sent: element, current value, new value, location, reason, source)"):
             full = pd.DataFrame([{
                 "#": r.id, "Element": r.element, "Current value on artwork": r.current_value,
                 "New value": resolve(r, ss.overrides)[1], "Location on artwork": r.location,
@@ -751,8 +807,11 @@ def tab_export() -> None:
                 + (f" · the {cnt['rejected']} rejected row(s) are excluded but kept in the audit." if cnt["rejected"] else "."))
     ready = True
     if opened:
-        lines = "\n".join(f"- **{r.id}** {r.element} — {resolve(r, ss.overrides)[0]}" for r in opened)
-        st.warning(f"{len(opened)} row(s) are not final (TBC / HOLD):\n\n{lines}", icon="⚠️")
+        what = {"Awaiting data": "waiting on numbers from the product team / lab",
+                "Needs input": "needs your decision", "Hold": "on hold"}
+        lines = "\n".join(f"- **{r.id}** {r.element} — {what.get(state_of(r), state_of(r).lower())}"
+                           for r in opened)
+        st.warning(f"{len(opened)} row(s) are not final yet (marked TBC / HOLD):\n\n{lines}", icon="⚠️")
         ready = st.checkbox("Release with TBC/HOLD items clearly marked", key=f"release_ok_{ss.run_id}",
                             help="They stay in the brief marked TBC / HOLD; the PDF shows a banner and the "
                                  "proof colours them amber / purple.")
@@ -761,7 +820,7 @@ def tab_export() -> None:
     if cnt["awaiting_review"]:
         st.caption(f"{cnt['awaiting_review']} proposed row(s) have not been reviewed by you; they are exported "
                    "as 'CHANGE (proposed)' and recorded reviewed=false in the audit. "
-                   "Use 'Accept all proposed' on the Revision brief tab to confirm them.")
+                   "Use 'Accept all ready rows' on the brief tab to confirm them.")
     if cnt["questions_open"]:
         st.caption(f"{cnt['questions_open']} question(s) are still unanswered; the related rows stay marked TBC.")
     outline_keep = st.checkbox("Outline do-not-change text on the proof (best effort)", value=False)

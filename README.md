@@ -1,6 +1,6 @@
 # Artwork Change Brief
 
-Turns a packaging change-request email and the carton's artwork PDF into a verified, cited revision brief and an annotated proof. It lists what the email asked for and what it did not mention but still forces someone to change, and it asks instead of guessing.
+Turns a packaging change-request email and the carton's artwork PDF into a verified, cited revision brief and an annotated proof. It lists what the email asked for and what it did not mention but still forces someone to change. It settles the obvious decisions itself (from the law, the email and today's pack) and asks only the questions a person has to answer: 2 instead of 11 on the sample.
 
 Built for the Esko AIForge hackathon, Problem 1. Sample: Dancing Fish "Berry Crunch" granola, 480 g to 600 g.
 
@@ -14,7 +14,7 @@ Built for the Esko AIForge hackathon, Problem 1. Sample: Dancing Fish "Berry Cru
 
 ## What it finds
 
-On the sample (rules-only run): 5 changes requested, 12 more derived, 8 conflicts, 7 pre-existing issues noticed, 11 questions, 19 elements on a do-not-change list.
+On the sample (rules-only run): 5 changes requested, 12 more derived, 8 conflicts, 7 pre-existing issues noticed, 19 elements on a do-not-change list. Of the 11 questions, 9 are answered automatically with a stated reason (and can be changed); 2 are left for you: the date syrup percentage and position, and whether the 25 % larger fill fits the carton. Before your answers 9 of 17 rows are ready for the agency; after them, 0 decisions remain and the open rows wait only on numbers from the product team (new nutrition values, percentages).
 
 **Requested in the email (5)**
 
@@ -52,8 +52,8 @@ The barcode row's reason and conflict C1 cite the GS1 "Declared Net Content" rul
 - **Geometry is deterministic.** Text, bounding boxes, panels, layers and hidden text come from the PDF itself (PyMuPDF text trace, optional-content layers, paint order). The model never decides where something is.
 - **Number-aware matching.** `480g` will not match inside `4800g` or `1.480`, and a current value is located on a real artwork span or the row says so.
 - **Rulebook with citations.** Derived rows come from a YAML rulebook (`app/rules/impact_rules.yaml`) that cites the CFR, GS1 or USDA section. Arithmetic (oz, servings, type height) is Python, not model output.
-- **It asks.** Anything it cannot decide becomes a question with options and the reason it is asked. Open rows are `needs_input`; the barcode is `hold`. Export warns about every TBC and HOLD row.
-- **AI is additive and bounded.** AI-suggested rows are tagged, confidence is capped at 0.6, they must reference an element id that exists on the artwork, and they start as needs-input.
+- **It asks only what it must.** A question whose answer follows from the law, the email or the current pack is answered automatically, labelled "auto-resolved" with the reason, and can be changed in one click. Defaults never assume an unstated fact (organic status is only defaulted when the email says so; the barcode stays HOLD). What is left becomes a question with options and the reason it is asked. Export warns about every TBC and HOLD row.
+- **AI proposes, rules verify.** Gemini lists the knock-on changes from the artwork and the email without seeing the rulebook. Each AI impact is checked against the rule rows: a match marks the row "AI + rule ✔", a rule row the AI missed shows "Rule (AI missed)", and an AI impact no rule backs becomes a separate row capped at 0.6 confidence for human review. Impacts on elements that are not on the artwork are dropped. The UI shows how each row was found.
 - **Human in control.** Accept, edit or reject each row. The audit JSON records decisions, answers, input hashes and AI status.
 - **Evaluated.** `evals/expected_brief.yaml` was written from the plan and eCFR text, before the code. Results below.
 
@@ -64,7 +64,8 @@ The barcode row's reason and conflict C1 cite the GS1 "Declared Net Content" rul
 | Alt case a: 750 g, drop coconut sugar, "keep the barcode" | pass (10 checks) |
 | Alt case b: replace sunflower seeds with pumpkin seeds | pass (5 checks) |
 | Do-not-change violations | 0 |
-| Unit tests | 84 passed |
+| Auto-resolve checks (essential questions ≤ 3, reasons present, no compliance risk, user override) | pass (8 checks) |
+| Unit tests | 97 passed |
 
 Alt case a shows the rules generalise: the barcode still goes to HOLD even though the email says "keep it", because a net content change needs a new GTIN. No sample value (600, date syrup, honey) leaks into the 750 g brief.
 
@@ -84,18 +85,18 @@ uv run python docs/make_diagram.py             # regenerate docs/architecture.pn
 uv run --with playwright python scripts/record_demo.py   # re-record docs/demo.mp4 (app on :8502, macOS say, ffmpeg)
 ```
 
-In the UI: leave "Use sample" on, click **Analyze**, then work through the tabs 1 Email to changes, 2 Questions, 3 Revision brief, 4 Export.
+In the UI: leave "Use sample" on, click **Analyze**, then work through the tabs 1 What the email asks, 2 Your decisions, 3 Brief for the agency, 4 Send.
 
 ## Optional AI setup
 
-By default, with no credentials, the app runs in deterministic rules-only mode and the sidebar says so. With a Gemini API key it uses Google Gemini for three things: email extraction, ripple-effect suggestions on elements the rulebook did not cover, and labelling cropped logos and marks.
+By default, with no credentials, the app runs in deterministic rules-only mode and the sidebar says so. With a Gemini API key it uses Google Gemini for three things: email extraction, an independent list of knock-on changes that the rulebook then verifies, and labelling cropped logos and marks.
 
 ```bash
 export GEMINI_API_KEY=...                # from Google AI Studio (GOOGLE_API_KEY also works)
 export ESKO_LLM_MODEL=gemini-3.8-flash   # optional; this is the default
 ```
 
-Calls use structured JSON output and are cached under `.cache/llm`, so a demo can be replayed offline (`ESKO_LLM_OFFLINE=1` serves the cache only). Any API failure falls back to the rules path. Live run on the sample with `gemini-3.8-flash`: the 5 changes are extracted with every quote verified, the brief matches the rules-only brief row for row (17 rows, 11 questions, 8 conflicts), the eval stays at 36/36, and the ripple pass proposes no extra rows because the rulebook already covers every element it was shown. Vision labels the marks (Dancing Fish logo, Certified Vegan mark, USDA Organic seal), so the do-not-change list groups them into 16 named items instead of 19 with unlabelled logos. Run the eval live with `ESKO_LLM_OFFLINE=0 uv run python evals/run_eval.py --llm`.
+Calls use structured JSON output and are cached under `.cache/llm`, so a demo can be replayed offline (`ESKO_LLM_OFFLINE=1` serves the cache only). Any API failure falls back to the rules path. Live run on the sample with `gemini-3.8-flash`: the 5 changes are extracted with every quote verified, the brief matches the rules-only brief row for row (17 rows, 11 questions, 8 conflicts) and the eval stays at 36/36. The AI impact pass proposes 6 to 7 knock-on changes; about half of the 12 rule rows are confirmed by it (servings, nutrition, NO ADDED SUGAR, %RI icons, carton, content sheet) and the rules catch the rest (PDP placement, serving size line, added sugars, ingredient order, organic, dietary statement). It has not invented an element on the sample. That recall is why the rules stay in charge. Vision labels the marks (Dancing Fish logo, Certified Vegan mark, USDA Organic seal), so the do-not-change list groups them into 16 named items instead of 19 with unlabelled logos. Run the eval live with `ESKO_LLM_OFFLINE=0 uv run python evals/run_eval.py --llm`.
 
 ## Project layout
 
@@ -104,7 +105,7 @@ app/
   artwork.py         PDF -> element graph: layers, panels, roles, occlusion, text search
   email_parser.py    LLM extraction + regex fallback, quote and value verification
   spec.py            content sheet (xlsx) parser
-  impact.py          rulebook engine, computations, conflict detectors, LLM ripple, CLI
+  impact.py          rulebook engine, computations, conflict detectors, auto-resolve, AI impacts + rule verification, CLI
   rules/impact_rules.yaml   triggers, effects, questions, findings, citations
   locate.py          current value -> artwork element and bbox
   llm.py, vision.py  Gemini client (structured output, cache, fallback), logo labelling
@@ -124,7 +125,8 @@ docs/                ARCHITECTURE.md, SUBMISSION.md, DEMO_SCRIPT.md, diagram + s
 - US (FDA, USDA, GS1) rules only. The citations were read from eCFR text as of 2026-12-01 and encoded by us; some interpretations (rounding oz down, 85 g vs the 60 g RACC) are flagged "confirm with regulatory".
 - The brief proposes edits; it does not change the artwork file. The annotated proof marks locations only.
 - Mixed-case type height is computed from font size with an estimated x-height ratio; verify on the proof.
-- The live LLM path is untested (no credentials during development); cached replay depends on a prior live run.
+- The AI finds about half of the knock-on changes on its own; the rulebook is what makes the brief complete. Cached replay depends on a prior live run, and live results vary a little between runs.
+- The rules-only email extractor is regex based. It handles the common phrasings ("replacing the X with Y", "the X is now Y", "from 480 g to 600 g", "drop the X") but not every one (for example "the pack goes to 400 g"); the Gemini extractor handles those.
 
 ## Regulatory disclaimer
 

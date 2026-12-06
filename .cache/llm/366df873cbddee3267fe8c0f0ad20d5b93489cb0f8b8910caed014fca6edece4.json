@@ -1,0 +1,70 @@
+{
+  "impacts": [
+    {
+      "title": "Servings per container: recalculate count for 600 g pack",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the servings per container declaration to reflect the increased 600 g net weight divided by the reference serving size.",
+      "why": "Increasing the total package weight by 25% directly changes the calculated number of servings per pack.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts panel: recalculate nutrient values for recipe changes",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the quantitative values and % Daily Values for calories, total fat, saturated fat, total sugars, and added sugars based on the revised recipe with sunflower oil and date syrup.",
+      "why": "Changing the oil composition and substituting honey with date syrup alters the nutritional profile per serving.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition summary icons: update nutrient values and percentages",
+      "element_ids": [
+        "el_015"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the calories, fat, saturates, and sugar figures and daily value percentages to align with the revised laboratory or calculated recipe values.",
+      "why": "Front-of-pack and back-of-pack summary icon values must match the updated Nutrition Facts panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Claim badge: remove or evaluate 'NO ADDED SUGAR' claim",
+      "element_ids": [
+        "el_001"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the 'NO ADDED SUGAR' badge or verify whether date syrup qualifies as an added sugar under FDA regulations (21 CFR 101.60).",
+      "why": "Date syrup is a concentrated sweetener considered an added sugar under US FDA rules, making a 'No Added Sugar' claim non-compliant.",
+      "confidence": 0.96
+    },
+    {
+      "title": "Barcode: allocate new UPC-A / GTIN for pack size change",
+      "element_ids": [
+        "el_022"
+      ],
+      "scope": "documents",
+      "what_to_do": "Request and allocate a new UPC-A barcode number for the 600 g format to replace the held barcode position.",
+      "why": "GS1 standard rules dictate that changing the declared net content by more than 20% requires a new unique GTIN.",
+      "confidence": 0.97
+    },
+    {
+      "title": "Carton dimensions: verify physical volume and dieline capacity",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Confirm with packaging engineering whether the existing dieline accommodates 600 g of granola or if a larger carton size is required.",
+      "why": "A 120 g weight increase may exceed the physical fill volume of the existing packaging carton.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Product specification: update internal formulation and packaging records",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update internal ERP master data, product specifications, and BOM to document 600 g net weight, 100% sunflower oil, and date syrup.",
+      "why": "Quality and supply chain records must reflect the updated recipe and net contents for regulatory traceability.",
+      "confidence": 0.92
+    }
+  ]
+}

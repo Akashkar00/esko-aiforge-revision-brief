@@ -5,6 +5,9 @@
 # Unknown placeholders are left visible so mistakes are obvious (tests assert none leak).
 # Citations are verbatim from research/regulatory_notes.md (eCFR text as of 2026-12-01).
 # A question option may be a plain string or {text: ..., needs: <var>} (dropped when <var> is empty).
+# A question may carry a `default` (one dict, or a list tried in order): the ORIGINAL option index the
+# analyzer applies when the person has not answered, an optional `when: <var>` that must be truthy, and a
+# plain-language `why`. A question without a usable default is ESSENTIAL: only the business can answer it.
 version: 2
 
 constants:
@@ -195,6 +198,9 @@ questions:
       - "Yes — add to PDP bottom 30 % with the oz / lb-oz wording [recommended]"
       - "No — keep off the PDP (NOT compliant: needs regulatory sign-off)"
     allow_free_text: true
+    default:
+      option: 0
+      why: "US law requires the net weight on the front panel, so this is not a business choice."
   Q_SERVING:
     text: "{serving_q_lead} Today it prints '{serving_current}'{serving_defect_paren}."
     why: "Servings per container = net weight / serving size, rounded to a whole number (21 CFR 101.9(b)(8)(i)); RTE cereal at or above {racc_density} g/cup has RACC {racc} g, written '__ cup(s) (__ g)' (21 CFR 101.12 Table 2)."
@@ -203,6 +209,9 @@ questions:
         needs: serving_opt_current
       - "{serving_opt_racc}"
     allow_free_text: true
+    default:
+      option: 1
+      why: "US rules set {racc} g as the serving size for this type of cereal (RACC), so the brief uses it. Pick the current serving instead if the nutrition team prefers."
   Q_NAS:
     text: "After this change the formula contains added sugars ({sugar_list}). Remove the {badge_text} badge ({badge_panel})?"
     why: "'No added sugar' is permitted only when no sugars or sugar-containing ingredients are added (21 CFR 101.60(c)(2))."
@@ -210,6 +219,9 @@ questions:
       - "Remove badge [recommended]"
       - "Keep and accept risk"
     allow_free_text: false
+    default:
+      option: 0
+      why: "The recipe will contain added sugars ({sugar_list}), so a NO ADDED SUGAR claim would be false."
   Q_DATE_SYRUP:
     text: "What percentage of the formula is {new_sweet}, and {position_clause}"
     why: "Ingredients are listed in descending order of predominance by weight (21 CFR 101.4(a))."
@@ -224,7 +236,16 @@ questions:
     options:
       - "Organic — list as {organic_names} (7 CFR 205.303(b)(1))"
       - "Not organic — unless it is on the National List (7 CFR 205.606) the product cannot carry 'organic' / the USDA seal; 'made with organic…' at most (7 CFR 205.301(b))"
+      - text: "Same as today — list them like the ingredients they replace ({inherit_names}), without 'Organic'"
+        needs: organic_inherit_plain
     allow_free_text: true
+    default:
+      - option: 2
+        when: organic_inherit_plain
+        why: "The ingredients they replace ({inherit_names}) are not labelled organic today, so the new ones are listed the same way. Change this if they are certified organic."
+      - option: 0
+        when: organic_inherit_organic
+        why: "The email calls them organic and the ingredients they replace ({inherit_names}) are labelled organic today, so they are listed as organic. Change this if they are not certified organic."
   Q_CARTON:
     text: "Pack content grows {pct_increase} % ({old_grams} -> {new_grams} g). Does the existing carton hold it, or is there a new dieline?"
     why: "A new dieline re-flows every panel; the artwork cannot be re-briefed until this is known (packaging engineering check)."
@@ -241,6 +262,9 @@ questions:
         needs: spec_present
       - "Hold the Nutrition Facts panel until lab data arrives"
     allow_free_text: true
+    default:
+      option: 0
+      why: "A new recipe needs new nutrition numbers. They come from the product team or the lab; the panel stays marked TBC until they arrive."
   Q_FOP:
     text: "The {fop_panel} %RI icons are UK-style and their basis is not stated. Remove them or recalculate?"
     why: "The US Nutrition Facts panel with %DV is the required format (21 CFR 101.9); icon values also change with the recipe."
@@ -248,6 +272,9 @@ questions:
       - "Remove UK-style %RI icons [recommended]"
       - "Keep and recalculate from the new nutrition values"
     allow_free_text: false
+    default:
+      option: 0
+      why: "These UK-style icons are not a US format and show the old recipe's numbers, so removing them is the safe default."
   Q_VEGAN:
     text: "{vegan_lead} The artwork says '{art_diet}'{cert_clause}{spec_clause}. Which claim stays?"
     why: "{vegan_why}"
@@ -257,6 +284,10 @@ questions:
         needs: spec_diet
       - "Check certification status with vegan.org first"
     allow_free_text: true
+    default:
+      option: 0
+      when: vegan_resolved
+      why: "The only animal-derived ingredient ({animal_names}) leaves the recipe, so the vegan claim stays true."
   Q_BARCODE:
     text: "{barcode_q_lead} Confirm it is HELD (not released to press)?"
     why: "Any change to the declared net content requires a new GTIN (GS1 GTIN Management Standard, 'Declared Net Content'); a carton cannot go to press without a scannable symbol."
@@ -264,6 +295,9 @@ questions:
       - "Keep empty placeholder, HOLD for press [recommended]"
       - "GTIN received — I will provide the digits"
     allow_free_text: true
+    default:
+      option: 0
+      why: "A new net weight needs a new barcode number (GTIN). Until it arrives the barcode area stays empty and the file is held from press."
   Q_SPEC_SOURCE:
     text: "The content sheet and the artwork disagree ({n_spec_mismatches} fields). Which is the source of truth?"
     why: "The brief cannot choose silently; copy that disagrees with the approved spec is a classic release defect (content-sheet vs artwork check)."
@@ -272,6 +306,9 @@ questions:
       - "Content sheet is correct — update the artwork"
       - "Decide field by field"
     allow_free_text: true
+    default:
+      option: 0
+      why: "These differences existed before this request. The brief leaves the artwork as it is for them and flags the content sheet for update."
   # --- dynamic (one instance per occurrence; the id is chosen in code) --------------------------
   Q_SPEC_FIELD:
     text: "{spec_field_text}"
@@ -378,3 +415,42 @@ noticed:
   artwork_warning:
     title: "Artwork parser warning"
     citation: "Artwork parser (PDF structure check)"
+
+# --- business-language one-liners, shown before the cited reason (keyed by row key, without ".n") ---
+plain:
+  explicit: "Requested in the email."
+  D1b: "US law requires the net weight on the front of the pack, in the bottom 30 % and at a minimum letter height."
+  D1c: "A new net weight needs a new barcode number (GTIN); the old barcode cannot be reused."
+  D2: "A different pack weight means a different number of servings per pack."
+  D3: "The serving size line needs a unit and a household measure, e.g. '__ cup (60 g)'."
+  D4: "A new recipe means new nutrition numbers on the Nutrition Facts panel."
+  D5: "The new recipe adds a sugar-type ingredient, so the Added Sugars line changes."
+  D6: "'NO ADDED SUGAR' would be false once a sugar-type ingredient is in the recipe."
+  D7: "The UK-style nutrition icons show the old recipe's numbers and are not a US format."
+  D8: "Ingredients are listed by weight, so the new ingredient's position and percentage must be set."
+  D9: "The pack claims organic, so each new ingredient's organic status changes how it is listed."
+  D10: "{pct_increase} % more product may not fit the current carton."
+  D11: "Internal records (content sheet, item codes) must match the new pack."
+  D12: "The vegan / vegetarian claim must match the new recipe."
+  S: "The content sheet and the artwork disagree on this field."
+  AI: "Flagged by the AI; no rule backs it, so check it before accepting."
+
+# --- how the rules check an AI-proposed indirect change (see verify_ai_impacts in app/impact.py) ---
+# An AI impact verifies a rule row when they touch the same artwork element AND the AI's words hit one of
+# the row's keywords (or the element belongs to that row alone), or, for rows not printed on the
+# artwork, when the AI's words hit a keyword.
+ai_match:
+  D1b: ["net weight", "net wt", "net quantity", "net contents", "front panel", "principal display", "pdp", "front of pack"]
+  D1c: ["barcode", "gtin", "upc"]
+  D2: ["servings per container", "servings per pack", "number of servings", "servings"]
+  D3: ["serving size", "household measure", "cup"]
+  D4: ["nutrition facts", "nutrition", "nutrient", "calorie", "%dv", "daily value"]
+  D5: ["added sugar"]
+  D6: ["no added sugar", "sugar claim"]
+  D7: ["%ri", "reference intake", "icons", "front-of-pack", "fop", "gda", "traffic light"]
+  D8: ["ingredient order", "order by weight", "by weight", "descending", "predominance", "percentage", "position", "re-order", "reorder"]
+  D9: ["organic", "usda"]
+  D10: ["carton", "dieline", "box size", "capacity", "fill", "pack size", "packaging size", "structural"]
+  D11: ["content sheet", "specification", "spec sheet", "sku", "item code", "label identifier", "bpn", "records", "master data", "product data"]
+  D12: ["vegan", "vegetarian", "dietary"]
+

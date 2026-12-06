@@ -1,0 +1,53 @@
+{
+  "impacts": [
+    {
+      "title": "Recalculate servings per container in Nutrition Facts",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate the servings per container to reflect the 600g net weight (approximately 7 servings based on the 85g serving size) instead of the declared 8 servings.",
+      "why": "FDA regulations require the servings per container to accurately reflect the total net contents divided by the declared serving size.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Relocate net quantity declaration to the Principal Display Panel (PDP)",
+      "element_ids": [
+        "el_021"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Add or move the net quantity statement to the lower 30% of the Front panel (PDP) parallel to the base.",
+      "why": "Under US 21 CFR 101.105, the net quantity of contents statement must appear on the principal display panel rather than solely on the back panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Recalculate nutrition values for revised oil and sweetener formulation",
+      "element_ids": [
+        "el_015",
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the Nutrition Facts table and front-of-pack energy/nutrient icons to reflect nutrient changes resulting from replacing vegetable oil with sunflower oil and honey with date syrup.",
+      "why": "Substituting fat and sugar sources alters caloric density, fatty acid profiles, and sugar contents that must be legally accurate on the nutrition panel.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Verify physical carton volume and dieline capacity",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Assess structural pack capacity and adjust dieline dimensions if required to package 600g of product instead of 480g.",
+      "why": "A 25% increase in fill weight may exceed the current carton volume and cause structural failure or bulging during packing and transit.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Resolve placeholder text in ingredient list",
+      "element_ids": [
+        "el_014"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove or replace '(TBC%)' with the finalized formulation percentage or omit the percentage if voluntary.",
+      "why": "Temporary placeholder copy in the ingredient list will cause compliance failures and delay packaging production if released to print.",
+      "confidence": 0.95
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "impacts": [
+    {
+      "title": "Servings per container: Nutrition Facts panel",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the 'servings per container' count based on the new 600g net weight and reference serving size.",
+      "why": "Increasing the total package weight from 480g to 600g changes the total number of servings provided in the container.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Net quantity statement: Principal Display Panel (PDP) placement",
+      "element_ids": [
+        "el_021"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Add the new net quantity statement to the bottom 30% of the Front panel (PDP) parallel to the base.",
+      "why": "US FDA regulations mandate that the net quantity of contents declaration must be positioned within the bottom 30 percent of the principal display panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition values: Nutrition Facts panel",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the nutritional values on the panel, specifically calories, total carbohydrates, total sugars, and added sugars.",
+      "why": "Replacing 1% honey with 5% date syrup alters the carbohydrate, sugar, and caloric profile per serving.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Nutrition icons: Energy and macronutrient values",
+      "element_ids": [
+        "el_015"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the printed values for calories, saturates, and sugars in the back panel nutrition callout icons.",
+      "why": "Formulation adjustments from oil substitution and 5% date syrup directly change the energy and sugar values displayed in front/back summary icons.",
+      "confidence": 0.9
+    },
+    {
+      "title": "No Added Sugar claim: Top panel badge",
+      "element_ids": [
+        "el_001"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove or re-evaluate the 'NO ADDED SUGAR' badge.",
+      "why": "Date syrup is classified as an added sugar under FDA labeling regulations, which invalidates a 'NO ADDED SUGAR' nutrient content claim.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Carton dimensions: Structural dieline and volume capacity",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Verify pack volume with packaging engineering and resize the physical carton dieline if the existing box cannot hold 600g of granola.",
+      "why": "A 25% increase in product weight from 480g to 600g may require a larger carton to accommodate the product volume.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Product specification and ERP records",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the manufacturing bill of materials (BOM), finished product specification, and ERP inventory master records to reflect the 600g net weight, recipe changes, and pending GTIN.",
+      "why": "Pack size changes, ingredient revisions, and new barcodes require synchronized internal quality and supply-chain records.",
+      "confidence": 0.95
+    }
+  ]
+}

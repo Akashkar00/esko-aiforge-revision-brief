@@ -44,3 +44,10 @@ button[kind="primary"]:hover { background: var(--acc-dark); border-color: var(--
 [data-testid="stTabs"] button[role="tab"] { font-weight:600; }
 [data-testid="stExpander"] { border-radius:8px; border-color: var(--line); }
 .chip .s { font-size:.72rem; color:#9B2A1F; margin-top:.1rem; }
+.chip.ok { border-left-color: var(--acc-dark); }
+.chip .s { color: var(--muted); }
+.impact { border:1px solid #CFE5BD; background: var(--acc-soft); border-radius:10px; padding:.6rem .95rem;
+          margin:.1rem 0 .8rem 0; font-size:.95rem; color: var(--ink); }
+.plain { font-size:.95rem; color: var(--ink); margin:.25rem 0 .1rem 0; }
+.autoq { border:1px solid var(--line); border-radius:8px; padding:.45rem .75rem; margin-bottom:.4rem; background:#FCFDFB; }
+.autoq .a { font-weight:600; } .autoq .w { color: var(--muted); font-size:.84rem; }

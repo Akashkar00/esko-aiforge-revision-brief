@@ -1,0 +1,70 @@
+{
+  "impacts": [
+    {
+      "title": "Allergen statement: Declare wheat allergen for spelt and remove oats",
+      "element_ids": [
+        "el_016"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the allergen statement to declare 'Wheat' (since spelt is legally recognized as wheat under US labeling rules) and remove 'Oats' from the declared ingredients list.",
+      "why": "Spelt is a species of wheat and is regulated as a major food allergen (Wheat) under US FALCPA requirements.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Servings per container: Recalculate for 400 g package size",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the servings per container figure in the Nutrition Facts panel based on the new 400 g net weight.",
+      "why": "Lowering total pack weight from 480 g to 400 g directly alters the number of servings contained in the package.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition Facts panel: Re-analyze nutritional profile for spelt substitution",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate calories, carbohydrates, dietary fiber, protein, and micronutrients across the Nutrition Facts panel based on the spelt flake recipe.",
+      "why": "Replacing oat flakes (which make up 79% of the formulation) with spelt flakes fundamentally shifts the product's nutritional profile.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition summary icons: Update energy and nutrient figures",
+      "element_ids": [
+        "el_015"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the calories, fat, saturates, sugars, and salt figures and percentage values in the nutrition icons to align with the revised recipe.",
+      "why": "Summary nutrition badges must remain consistent with the revised lab or calculated nutritional analysis.",
+      "confidence": 0.9
+    },
+    {
+      "title": "UPC-A barcode: Assign new GTIN for net weight reduction",
+      "element_ids": [
+        "el_022"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Generate and place a new UPC-A barcode graphic and GTIN number on the back panel.",
+      "why": "GS1 standard rules require a distinct GTIN when a retail pack size changes from 480 g to 400 g.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Carton dieline: Assess package volume for non-functional slack fill",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Evaluate carton sizing and headspace to downsize the dieline or verify compliance with FDA non-functional slack fill regulations.",
+      "why": "Dropping fill weight by nearly 17% in the existing carton could create misleading empty space under US FDA packaging rules.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Product specification: Update formulation and packaging master data",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the finished product specification, Bill of Materials (BOM), and ERP inventory master records to reflect spelt flakes and the 400 g fill weight.",
+      "why": "Quality assurance and manufacturing systems require updated master specifications to produce and release the revised product correctly.",
+      "confidence": 0.9
+    }
+  ]
+}

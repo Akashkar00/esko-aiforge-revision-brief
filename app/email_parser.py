@@ -250,7 +250,11 @@ _QUOTED = r"(?:“([^”]+)”|\"([^\"]+)\"|‘([^’]+)’)"
 _AMT = r"\d+(?:[.,]\d+)?\s?(?:kg|g|oz|lbs?|ml|l|cl|fl\.?\s?oz)\b"
 _SWEETENER_WORDS = {"honey", "sugar", "syrup", "sweetener", "stevia", "molasses", "agave"}
 _INGREDIENT_WORDS = _SWEETENER_WORDS | {
-    "oil", "flour", "salt", "flavouring", "flavoring", "spice", "fat", "starch", "nuts"}
+    "oil", "flour", "salt", "flavouring", "flavoring", "spice", "fat", "starch", "nut",
+    # common cereal / snack ingredients (singular; plurals are matched by _singular)
+    "oat", "flake", "seed", "grain", "wheat", "spelt", "barley", "rye", "rice", "corn", "almond",
+    "pecan", "walnut", "hazelnut", "cashew", "peanut", "raisin", "berry", "cranberry", "fruit",
+    "chocolate", "cocoa", "coconut", "cinnamon", "ginger", "vanilla", "milk", "butter"}
 # "the X is now Y" only counts when X is a product attribute / ingredient-like noun
 # (so "the deadline is now Friday" is NOT a change).
 _ATTRIBUTE_WORDS = _INGREDIENT_WORDS | {
@@ -270,9 +274,23 @@ def _cap(s: str) -> str:
     return s[:1].upper() + s[1:]
 
 
+def _singular(w: str) -> str:
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _wordset(text: str) -> set[str]:
+    """Lower-case words of `text` plus their singular forms ('oats' -> {'oats', 'oat'})."""
+    ws = re.findall(r"[a-z]+", text.lower())
+    return set(ws) | {_singular(w) for w in ws}
+
+
 def _ingredient_element(thing: str) -> str:
     t = thing.strip().lower()
-    words = set(re.findall(r"[a-z]+", t))
+    words = _wordset(t)
     if words & _SWEETENER_WORDS:
         return "Ingredient: sweetener"
     if words & _INGREDIENT_WORDS:
@@ -352,7 +370,7 @@ def _rules_extract(email_text: str) -> EmailExtraction:
             r"\bthe\s+([a-z][a-z ]{1,30}?)\s+is\s+now\s+([^.,;:!?\n]+?)(?:\s+only)?(?=[.,;:!?\n]|$)",
             email_text, re.I):
         thing, new = m.group(1), m.group(2)
-        words = set(re.findall(r"[a-z]+", thing.lower()))
+        words = _wordset(thing)
         if not words & _ATTRIBUTE_WORDS:
             continue
         if not take(m.start(), m.end(), masked.lower().find(" is now", m.start())):
@@ -383,7 +401,7 @@ def _rules_extract(email_text: str) -> EmailExtraction:
             r"\b(?:drop|remove|delete|take\s+out)\s+(?:the\s+)?([a-z][a-z ]{1,40}?)"
             r"(?=\s+(?:from|and|as|since|because)\b|[.,;:!?\n]|$)", email_text, re.I):
         thing = m.group(1).strip()
-        if not set(re.findall(r"[a-z]+", thing.lower())) & _INGREDIENT_WORDS:
+        if not _wordset(thing) & _INGREDIENT_WORDS:
             continue
         if not take(m.start(), m.end()):
             continue

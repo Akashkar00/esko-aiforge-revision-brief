@@ -150,23 +150,34 @@ def test_ui_analyze_shows_chips_and_fixed_tab_labels(app):
     at.sidebar.button[0].click().run()
     assert not at.exception
     chips = " ".join(m.value for m in at.markdown)
-    assert "Changes requested" in chips and "Conflicts" in chips
-    assert [t.label for t in at.tabs] == ["1 · Email → changes", "2 · Questions", "3 · Revision brief", "4 · Export"]
+    assert "Ready for the agency" in chips and "Decisions needed from you" in chips
+    assert "The email asks for" in chips and "the email never mentioned" in chips
+    assert [t.label for t in at.tabs] == ["1 · What the email asks", "2 · Your decisions",
+                                          "3 · Brief for the agency", "4 · Send"]
     assert at.session_state["brief"] is not None and len(at.session_state["brief"].rows) >= 5
 
 
-def test_ui_recommended_answers_land_on_brief_and_decisions_persist(app):
+def test_ui_essential_answers_land_on_brief_and_decisions_persist(app):
     at = app.run()
     at.sidebar.button[0].click().run()
-    _goto(at, "2 · Questions")
+    _goto(at, "2 · Your decisions")
     assert not at.exception
-    next(b for b in at.button if b.label.startswith("Use recommended")).click().run()
-    assert not at.exception
-    assert at.session_state["main_tab"] == "3 · Revision brief"
-    assert at.session_state["answers"]
+    brief = at.session_state["brief"]
+    essential = [q for q in brief.questions if q.essential and not q.answer]
+    assert [q.id for q in essential] == ["Q_DATE_SYRUP", "Q_CARTON"]
     run_id = at.session_state["run_id"]
-    # only the active tab renders: the Apply button of the Questions tab is gone
-    assert not any(b.label == "Apply answers" for b in at.button)
+    # answer the carton question only; defaults must NOT be sent back as user answers
+    carton = next(q for q in essential if q.id == "Q_CARTON")
+    at.radio(key=f"qa_{run_id}_Q_CARTON").set_value(carton.options[0]).run()
+    next(b for b in at.button if b.label == "Apply and update the brief").click().run()
+    assert not at.exception
+    assert at.session_state["main_tab"] == "3 · Brief for the agency"
+    assert at.session_state["answers"] == {"Q_CARTON": carton.options[0]}
+    nb = at.session_state["brief"]
+    assert next(r for r in nb.rows if r.key == "D10").status == "proposed"
+    run_id = at.session_state["run_id"]
+    # only the active tab renders: the Apply button of the decisions tab is gone
+    assert not any(b.label == "Apply and update the brief" for b in at.button)
 
     # reject a row (selected through the multiselect fallback)
     brief = at.session_state["brief"]
@@ -175,16 +186,16 @@ def test_ui_recommended_answers_land_on_brief_and_decisions_persist(app):
     next(b for b in at.button if b.label.startswith("Reject (")).click().run()
     assert at.session_state["overrides"][key]["decision"] == "Reject"
 
-    # apply answers again from the Questions tab: decision persists, run_id bumped, back on the brief
-    _goto(at, "2 · Questions")
-    next(b for b in at.button if b.label == "Apply answers").click().run()
+    # apply answers again from the decisions tab: decision persists, run_id bumped, back on the brief
+    _goto(at, "2 · Your decisions")
+    next(b for b in at.button if b.label == "Apply and update the brief").click().run()
     assert not at.exception
     assert at.session_state["overrides"][key]["decision"] == "Reject"
     assert at.session_state["run_id"] > run_id
-    assert at.session_state["main_tab"] == "3 · Revision brief"
+    assert at.session_state["main_tab"] == "3 · Brief for the agency"
 
     # export tab: downloads exist (rejected row excluded, audit keeps it)
-    _goto(at, "4 · Export")
+    _goto(at, "4 · Send")
     assert not at.exception
     boxes = [c for c in at.checkbox if c.key and c.key.startswith("release_ok_")]
     if boxes:
@@ -196,13 +207,13 @@ def test_ui_recommended_answers_land_on_brief_and_decisions_persist(app):
 def test_ui_select_row_edit_and_accept_all(app):
     at = app.run()
     at.sidebar.button[0].click().run()
-    _goto(at, "3 · Revision brief")
+    _goto(at, "3 · Brief for the agency")
     assert not at.exception
     run_id = at.session_state["run_id"]
     brief = at.session_state["brief"]
     n_prop = len([r for r in brief.rows if r.status == "proposed"])
     labels = [b.label for b in at.button]
-    assert f"Accept all proposed ({n_prop})" in labels
+    assert f"Accept all ready rows ({n_prop})" in labels
     keys = [r.key for r in brief.rows]
     off = next(r for r in brief.rows if not r.rects)                     # a row without rects
     at.multiselect(key=f"pick_{run_id}").set_value([keys[0], off.key]).run()
@@ -214,6 +225,25 @@ def test_ui_select_row_edit_and_accept_all(app):
     assert not at.exception
     ent = at.session_state["overrides"][keys[0]]
     assert ent["decision"] == "Reject" and ent["base"]["status"] == brief.rows[0].status
-    next(b for b in at.button if b.label.startswith("Accept all proposed")).click().run()
+    next(b for b in at.button if b.label.startswith("Accept all ready rows")).click().run()
     assert at.session_state["overrides"][keys[0]]["decision"] == "Reject"   # untouched
     assert any(v["decision"] == "Accept" for v in at.session_state["overrides"].values())
+
+
+def test_ui_change_an_auto_answer(app):
+    at = app.run()
+    at.sidebar.button[0].click().run()
+    _goto(at, "2 · Your decisions")
+    brief = at.session_state["brief"]
+    q = next(x for x in brief.questions if x.id == "Q_SERVING")
+    assert q.answered_by == "auto" and not q.essential
+    keep85 = next(o for o in q.options if "keep current" in o)
+    run_id = at.session_state["run_id"]
+    at.radio(key=f"qa_{run_id}_Q_SERVING").set_value(keep85).run()
+    next(b for b in at.button if b.label == "Apply and update the brief").click().run()
+    assert not at.exception
+    assert at.session_state["answers"] == {"Q_SERVING": keep85}
+    nb = at.session_state["brief"]
+    assert "about 7" in next(r for r in nb.rows if r.key == "D2").new_value
+    assert next(x for x in nb.questions if x.id == "Q_SERVING").answered_by == "user"
+    assert next(x for x in nb.questions if x.id == "Q_FOP").answered_by == "auto"

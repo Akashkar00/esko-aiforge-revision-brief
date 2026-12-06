@@ -1,0 +1,60 @@
+{
+  "impacts": [
+    {
+      "title": "Nutrition Facts panel: Servings per container and nutrient values update",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate servings per container based on the new 600g net weight, add unit measurement (g) to serving size, and update Calories, Total Fat, Saturated Fat, Total Sugars, and Added Sugars to reflect the sunflower oil and date syrup reformulation.",
+      "why": "Increasing the package weight to 600g changes the total number of servings, while replacing honey and oil blend with date syrup and sunflower oil alters the macro profile and adds sugars.",
+      "confidence": 0.98
+    },
+    {
+      "title": "No Added Sugar claim: Removal due to date syrup inclusion",
+      "element_ids": [
+        "el_001"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the 'NO ADDED SUGAR' badge from the top panel above the back.",
+      "why": "Date syrup is recognized by the FDA as an added sugar, making the 'NO ADDED SUGAR' claim legally invalid under 21 CFR 101.60.",
+      "confidence": 0.96
+    },
+    {
+      "title": "Net quantity of contents: Placement on Principal Display Panel",
+      "element_ids": [
+        "el_021"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Add the dual net quantity declaration 'NET WT 21.16 OZ (1 LB 5.16 OZ) 600g' to the bottom 30% of the Front panel (PDP) parallel to the base.",
+      "why": "US FDA regulations require the net quantity of contents statement to appear prominently on the principal display panel rather than solely on the back panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition summary icons: Nutrient values re-calculation",
+      "element_ids": [
+        "el_015"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the energy (calories), fat, saturates, and sugar figures displayed in the back panel nutrition lozenge to match the reformulated recipe.",
+      "why": "Swapping honey for date syrup and changing the vegetable oil blend directly alters the sugar, fat, and calorie counts per portion.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Carton dieline: Capacity and structural size verification",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Execute a packaging fill trial to test if the current carton volume can accommodate 600g of granola, and adjust the dieline dimensions if required.",
+      "why": "A 25% weight increase from 480g to 600g may exceed the volume of the existing box and cause bulging or structural failure on the packing line.",
+      "confidence": 0.92
+    },
+    {
+      "title": "Product specification and ERP records: Technical data updates",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the finished product technical specification, Bill of Materials, case pack dimensions, pallet configuration, and assign the new GTIN in internal ERP systems.",
+      "why": "Changing the net weight, recipe ingredients, and barcode requires corresponding updates across regulatory specs, warehouse management, and retailer master data.",
+      "confidence": 0.94
+    }
+  ]
+}

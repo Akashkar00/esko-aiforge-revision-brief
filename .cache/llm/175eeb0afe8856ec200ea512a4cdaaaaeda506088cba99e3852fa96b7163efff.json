@@ -1,0 +1,60 @@
+{
+  "impacts": [
+    {
+      "title": "Nutrition Facts: Servings per container",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the servings per container declaration to reflect the new 600g net weight divided by the reference serving size.",
+      "why": "Increasing the pack net quantity from 480g to 600g invalidates the existing serving count calculation.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition Facts: Nutrient values and % Daily Values",
+      "element_ids": [
+        "el_031"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Re-calculate and update nutritional values across the panel, specifically fat composition from the shift to sunflower oil and total/added sugars from date syrup.",
+      "why": "Swapping the oil blend and sweetener directly alters the mandatory nutrient profile declared on the nutrition panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition icons: Energy and macronutrient values",
+      "element_ids": [
+        "el_015"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the energy, fat, saturates, and sugar values and percentages to align with the revised product formulation.",
+      "why": "Front-of-pack and back-of-pack summary icons must match the updated Nutrition Facts panel figures exactly.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Net quantity: Mandatory placement on Principal Display Panel",
+      "element_ids": [
+        "el_021"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Add the dual net quantity statement 'NET WT 21.16 OZ (1 LB 5.16 OZ) 600g' within the bottom 30 percent of the Front panel (PDP).",
+      "why": "FDA labelling regulations mandate that the net quantity of contents statement must appear on the Principal Display Panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Carton dieline: Capacity and box dimensions",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Verify pack volume with packaging engineering to confirm whether the 25% net weight increase requires an enlarged dieline.",
+      "why": "A 120g weight increase adds significant product bulk that existing carton dimensions may not physically hold without bulging or crushing.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Product specification: Master data and ERP records",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the internal finished product specification, bill of materials, and ERP master data with the 600g weight, revised ingredient formulation, and pending GTIN.",
+      "why": "Technical specification sheets and warehouse management systems must be kept synchronized with physical packaging changes.",
+      "confidence": 0.95
+    }
+  ]
+}

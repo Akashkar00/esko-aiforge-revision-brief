@@ -30,7 +30,8 @@ def art():
 
 @pytest.fixture(scope="module")
 def brief():
-    return analyze(PDF, EMAIL, SPEC, use_llm=False)
+    # detection tests look at the raw state: every question unanswered (no rulebook defaults)
+    return analyze(PDF, EMAIL, SPEC, use_llm=False, auto_resolve=False)
 
 
 def row(brief, key):
@@ -109,7 +110,7 @@ def test_servings_computation(brief):
 
 
 def test_answers_flip_status_and_source():
-    b0 = analyze(PDF, EMAIL, SPEC, use_llm=False)
+    b0 = analyze(PDF, EMAIL, SPEC, use_llm=False, auto_resolve=False)
     assert row(b0, "D6").status == "needs_input"
     answers = {"Q_NAS": "Remove badge [recommended]",
                "Q_SERVING": "60 g (RACC for RTE cereal) -> 10 servings per container"}
@@ -146,31 +147,6 @@ def test_do_not_change_dedupes_and_excludes_changed(brief):
     assert "GRANOLA" in names and "Back panel, Front panel (PDP)" in names
     assert not any("tail fins" in k.current_value for k in brief.do_not_change)
     assert not any(k.current_value == "NO ADDED SUGAR" for k in brief.do_not_change)
-
-
-def test_llm_ripple_drops_bad_and_duplicate_elements(monkeypatch, art):
-    storage = next(e for e in art.elements if e.role == "storage")
-    net = next(e for e in art.elements if e.role == "net_quantity")
-
-    def fake_call(system, user, output_model, **kw):
-        if output_model is impact._RippleOut:
-            return impact._RippleOut(additional_impacts=[
-                impact._Impact(element_id=storage.id, title="Storage wording", reason="Heavier pack", confidence=0.95),
-                impact._Impact(element_id="el_999", title="Ghost", reason="does not exist"),
-                impact._Impact(element_id=net.id, title="Dup net qty", reason="already a row"),
-            ])
-        return None
-
-    monkeypatch.setattr(impact, "call_structured", fake_call)
-    b = analyze(PDF, EMAIL, SPEC, use_llm=True)
-    ai = [r for r in b.rows if r.ai_suggested]
-    assert len(ai) == 1
-    r = ai[0]
-    assert r.source_type == "ai" and r.confidence <= 0.6 and r.status == "needs_input"
-    assert r.element_ids == [storage.id] and r.rects
-    assert not any(x.element == "Ghost" or x.element == "Dup net qty" for x in b.rows)
-    # storage moves out of Do-not-change because a row now references it
-    assert not any("Store in a cool" in k.element for k in b.do_not_change)
 
 
 def test_rules_only_works_without_spec():

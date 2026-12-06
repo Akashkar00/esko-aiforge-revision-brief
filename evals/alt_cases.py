@@ -115,7 +115,7 @@ def run_alt_cases() -> list[dict]:
     res = []
     for name, email, fn in (("a: switch pack to 750g + drop coconut sugar + keep barcode", EMAIL_A, case_a),
                             ("b: replace sunflower seeds with pumpkin seeds", EMAIL_B, case_b)):
-        b = analyze(PDF, email, SPEC, use_llm=False)
+        b = analyze(PDF, email, SPEC, use_llm=False, auto_resolve=False)  # raw state: nothing answered
         checks = fn(b)
         res.append({"name": name, "email": email, "checks": checks, "ok": all(c[1] for c in checks), "brief": b})
     return res
