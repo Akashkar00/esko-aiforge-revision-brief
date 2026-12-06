@@ -27,8 +27,8 @@ from app.artwork import hide_guide_layers, parse_artwork, render_png  # noqa: E4
 from app.email_parser import extract_changes  # noqa: E402
 from app.export import (BRIEF_COLUMNS, DECISIONS, OPEN_DECISIONS, affects_text,  # noqa: E402
                         awaiting_data, brief_counts, found_by, build_exports, changed_since_decision, display_state,
-                        is_reviewed, make_entry, normalize_keys, open_rows, opt_text, resolve, sha256_file,
-                        source_text, status_text, summary_line)
+                        is_open, is_reviewed, make_entry, normalize_keys, open_rows, opt_text, resolve, sha256_file,
+                        source_text, status_text, summary_line, tier_text)
 from app.impact import analyze  # noqa: E402
 from app.llm import llm_status  # noqa: E402
 from app.models_brief import Brief, BriefRow  # noqa: E402
@@ -177,9 +177,12 @@ def bulk(keys: list[str], decision: str | None) -> None:
 
 
 def accept_all_proposed() -> None:
+    """Accept every ready row: confirmed, final value, nothing it depends on still open. Optional
+    recommendations and rows that need information are left for a person to decide one by one."""
     for r in ss.brief.rows:
         dec, _ = resolve(r, ss.overrides)
-        if dec == "Accept" and not is_reviewed(r, ss.overrides):
+        if (dec == "Accept" and not is_reviewed(r, ss.overrides) and r.tier in (None, "confirmed")
+                and not is_open(r, ss.overrides)):
             set_decision(r, "Accept")
     bump()
 
@@ -338,6 +341,10 @@ st.markdown(
     '<div class="s">nutrition / % from the product team</div></div>'
     f'<div class="chip"><div class="n">{cnt["derived"]}</div><div class="l">Found beyond the email</div>{ai_sub}</div>'
     "</div>", unsafe_allow_html=True)
+st.markdown(
+    f'<div class="tiers"><b>{cnt["tier_confirmed"]}</b> confirmed instructions · '
+    f'<b>{cnt["tier_needs_info"]}</b> need information · '
+    f'<b>{cnt["tier_recommendation"]}</b> optional recommendations</div>', unsafe_allow_html=True)
 if meta.get("llm_mode") == "llm" and ai_meta.get("mode") != "ai":
     st.caption("⚠️ The AI did not answer for the knock-on changes this run; the rulebook found them alone.")
 st.caption(f"This brief: **{meta.get('llm_mode', '?')}** · extractor: {meta.get('extractor', '?')}"
@@ -706,7 +713,8 @@ def tab_brief() -> None:
         st.info("No changes were extracted from this email.")
         return
     n_prop = sum(1 for r in brief.rows if resolve(r, ss.overrides)[0] == "Accept"
-                 and not is_reviewed(r, ss.overrides))
+                 and not is_reviewed(r, ss.overrides) and r.tier in (None, "confirmed")
+                 and not is_open(r, ss.overrides))
     t1, t2 = st.columns([1.2, 4])
     t1.button(f"Accept all ready rows ({n_prop})", on_click=accept_all_proposed, disabled=n_prop == 0,
               type="primary", key=f"acc_all_{ss.ver}",
@@ -722,7 +730,7 @@ def tab_brief() -> None:
     df = pd.DataFrame([{
         "#": f"{STATE_ICON[state_of(r)]} {r.id}", "What": r.element, "Now on the pack": r.current_value,
         "Change to": resolve(r, ss.overrides)[1], "Why": r.plain_reason, "Found by": FOUND_ICON.get(found_by(r)),
-        "Status": state_label(r)} for r in brief.rows])
+        "Status": state_label(r), "Type": tier_text(r)} for r in brief.rows])
     sel_rows: list[BriefRow] = []
     with right:
         st.markdown("**Brief for the agency** · click a row (or several) to see it on the artwork")
@@ -734,6 +742,7 @@ def tab_brief() -> None:
             "Why": st.column_config.TextColumn("Why", width=140),
             "Found by": st.column_config.TextColumn("Found by", width=112),
             "Status": st.column_config.TextColumn("Status", width=104),
+            "Type": st.column_config.TextColumn("Type", width=120),
         }
         event = st.dataframe(df, key=f"rows_tbl_{ss.run_id}", on_select="rerun", selection_mode="multi-row",
                              hide_index=True, width="stretch", height="content",

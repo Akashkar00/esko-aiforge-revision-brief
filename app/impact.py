@@ -28,7 +28,7 @@ from app import vision
 from app.artwork import parse_artwork
 from app.email_parser import extract_changes
 from app.llm import call_structured, llm_status
-from app.locate import (NOT_FOUND, element_location, locate, locate_element, locate_ex,
+from app.locate import (NOT_FOUND, element_location, locate, locate_all, locate_element, locate_ex,
                         position_hint, role_label)
 from app.models_artwork import ArtworkElement, ArtworkModel, BBox
 from app.models_brief import Brief, BriefRow, Finding, KeepItem, Question
@@ -64,21 +64,72 @@ def num(x, nd: int = 2) -> str:
     return s
 
 
-def parse_grams(s: str | None) -> Decimal | None:
+_AMOUNT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(fl\.?\s*oz|kg|g|oz|lbs?|ml|cl|l|litres?|liters?)\b", re.I)
+ML_PER_FL_OZ = Decimal("29.5735")
+
+
+def parse_amount(s: str | None) -> tuple[Decimal | None, str]:
+    """(amount, unit) in base units: grams for weight, mL for volume. Metric wins when a statement
+    prints both ('16.9 FL OZ (500 mL)' -> 500 mL); (None, 'g') when nothing parses."""
     if not s:
-        return None
-    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(kg|g|oz|lbs?)\b", s, re.I)
-    if not m:
-        return None
+        return None, "g"
+    hits = list(_AMOUNT_RE.finditer(s))
+    if not hits:
+        return None, "g"
+    metric = [m for m in hits if re.fullmatch(r"kg|g|ml|cl|l|litres?|liters?", m.group(2), re.I)]
+    m = (metric or hits)[0]
     v = Decimal(m.group(1).replace(",", "."))
-    u = m.group(2).lower()
+    u = re.sub(r"[\s.]", "", m.group(2).lower())
+    if u in ("ml",):
+        return v, "mL"
+    if u == "cl":
+        return v * 10, "mL"
+    if u in ("l", "litre", "litres", "liter", "liters"):
+        return v * 1000, "mL"
+    if u == "floz":
+        return v * ML_PER_FL_OZ, "mL"
     if u == "kg":
-        return v * 1000
+        return v * 1000, "g"
     if u == "oz":
-        return v * Decimal(load_rules()["constants"]["grams_per_oz"])
+        return v * Decimal(load_rules()["constants"]["grams_per_oz"]), "g"
     if u.startswith("lb"):
-        return v * Decimal("453.59237")
-    return v
+        return v * Decimal("453.59237"), "g"
+    return v, "g"
+
+
+def parse_grams(s: str | None) -> Decimal | None:
+    """Amount in base units (g, or mL for a volume); kept under its historical name."""
+    return parse_amount(s)[0]
+
+
+def net_volume_declaration(ml: Decimal, printed: str = "") -> dict:
+    """US fluid declaration from mL (101.7(j)(2)): fl oz, and for 1 pint up to 1 gallon the pints and
+    remaining fl oz in parentheses. Fl oz are floored to the printed statement's decimals (default 2)."""
+    m = re.search(r"(\d+(?:\.(\d+))?)\s*fl\.?\s*oz", printed or "", re.I)
+    nd = len(m.group(2)) if m and m.group(2) else (0 if m else 2)
+    q = Decimal(1).scaleb(-nd)
+    floz_exact = ml / ML_PER_FL_OZ
+    floz = floz_exact.quantize(q, ROUND_DOWN)
+    pt = int(floz_exact // 16)
+    rem = (floz_exact - 16 * pt).quantize(q, ROUND_DOWN)
+    unit_ml = next((u for u in ("mL", "ml", "ML") if re.search(rf"\d\s*{u}\b", printed or "")), "mL")
+    litres = re.search(r"\d\s*l\b", printed or "", re.I) and not re.search(r"ml\b", printed or "", re.I)
+    metric = f"{num(ml / 1000, 3)} L" if litres else f"{num(ml)} {unit_ml}"
+    pt_clause = f"{pt} PT {num(rem)} FL OZ" if 1 <= pt < 8 else ""
+    metric_first = bool(re.match(r"\s*(?:net\s*(?:contents?|vol)\.?\s*:?\s*)?\d+(?:[.,]\d+)?\s*(?:ml|cl|l)\b", printed or "", re.I))
+    pre = re.match(r"\s*(net\s*(?:contents?|vol)\.?\s*:?\s*)", printed or "", re.I)
+    prefix = pre.group(1).upper() if pre else ""
+    if metric_first:
+        text = f"{prefix}{metric} ({num(floz)} FL OZ" + (f" / {pt_clause}" if pt_clause else "") + ")"
+    elif pt_clause:
+        text = f"{prefix}{num(floz)} FL OZ ({pt_clause}) {metric}"
+    else:
+        text = f"{prefix}{num(floz)} FL OZ ({metric})"
+    clause = (f"the pack is 1 pint or more and under 1 gallon, so fluid ounces come first, followed by "
+              f"(pints + fl oz) ({pt_clause.lower()})." if pt_clause else
+              "the pack is under 1 pint, so the declaration is in fluid ounces.")
+    return {"text": text, "oz": num(floz), "oz_exact": num(floz_exact, 4), "lb": pt, "rem": num(rem),
+            "grams": num(ml), "lb_clause": clause, "citation": "21 CFR 101.7(j)(2)", "unit": "mL"}
 
 
 def title_case(s: str) -> str:
@@ -127,6 +178,24 @@ def net_declaration(grams: Decimal) -> dict:
         cite = "21 CFR 101.7(j)(1)"
     return {"text": text, "oz": num(oz), "oz_exact": num(oz_exact, 4), "lb": lb, "rem": num(rem),
             "grams": g, "lb_clause": clause, "citation": cite}
+
+
+def styled_declaration(d: dict, printed: str) -> str:
+    """The US declaration `d` re-written in the printed statement's own style when the printed one is a
+    full dual declaration: metric first ("NET WT 400 g (14.11 OZ)") or a space before the 'g'. A
+    statement without ounces (or none at all) gives no style to follow, so the default is kept."""
+    if not printed or not re.search(r"\boz\b", printed, re.I):
+        return d["text"]
+    sp = " " if re.search(r"\d\s+k?g\b", printed) else ""
+    metric_first = re.match(r"\s*(?:net\s*(?:wt|weight|contents?)\.?\s*:?\s*)?\d+(?:[.,]\d+)?\s*k?g\b", printed, re.I)
+    g = d["grams"]
+    if metric_first:
+        mval = f"{num(Decimal(g) / 1000, 3)}{sp}kg" if re.search(r"\d\s*kg\b", printed, re.I) else f"{g}{sp}g"
+        lbpart = f" / {d['lb']} LB {d['rem']} OZ" if d["lb"] and float(d["oz_exact"]) < 64 else ""
+        if float(d["oz_exact"]) >= 64:
+            return f"NET WT {mval} ({d['lb']} LB {d['rem']} OZ)"
+        return f"NET WT {mval} ({d['oz']} OZ{lbpart})"
+    return d["text"].replace(f"({g}g)", f"({g}{sp}g)").replace(f") {g}g", f") {g}{sp}g")
 
 
 def servings_rounded(raw: float) -> tuple[str, float]:
@@ -178,8 +247,26 @@ def split_top(text: str) -> list[str]:
 
 
 def ing_tokens(text: str) -> list[str]:
-    t = re.sub(r"^\s*ingredients\s*:\s*", "", text, flags=re.I)
-    return split_top(t)
+    t = re.sub(r"^\s*ingredients\s*:?\s*", "", text, flags=re.I)
+    toks = split_top(t)
+    # "..., coconut oil and sea salt." -> the last two are separate ingredients (outside brackets)
+    if toks and "(" not in toks[-1] and re.search(r"\s(?:and|&)\s", toks[-1]):
+        last = re.split(r"\s(?:and|&)\s", toks[-1])
+        toks = toks[:-1] + [x.strip() for x in last if x.strip()]
+    return toks
+
+
+def _kind_word(tok: str) -> str:
+    """Kind of an ingredient: the head noun of its name ('Sunflower Oil' -> 'oil')."""
+    words = ing_name(tok).split()
+    return words[-1] if words else ""
+
+
+def _list_case(tokens: list[str]) -> str:
+    """'lower' when the printed list writes ingredient names in lower case after the first one."""
+    rest = [t for t in tokens[1:] if re.match(r"[A-Za-z]", t)]
+    low = sum(1 for t in rest if t[0].islower())
+    return "lower" if rest and low > len(rest) / 2 else "title"
 
 
 def _stem(w: str) -> str:
@@ -237,6 +324,26 @@ def _join(items: list[str], conj: str = "and") -> str:
 
 
 _TBC_RE = re.compile(r"\bTBC\b|__")
+# words that only say what form an ingredient takes: 'sesame seeds' is named 'sesame' in copy
+_ING_FORM_WORDS = {"seeds", "seed", "pieces", "bits", "flakes", "kernels", "nibs", "chips", "powder", "extract",
+                   "paste", "puree", "purée", "granules", "crystals"}
+# noun in a keep instruction -> (element kinds, element roles); first match wins (barcode must stay first)
+_KEEP_NOUN_ROLES = [
+    (re.compile(r"\b(barcode|gtin|upc|ean)\b", re.I), {"barcode"}, set()),
+    (re.compile(r"\bnet\s*(weight|wt|quantity|contents?)\b|\bpack size\b", re.I), set(), {"net_quantity"}),
+    (re.compile(r"\b(logo|wordmark|brand)\b", re.I), {"logo"}, {"brand"}),
+    (re.compile(r"\b(tagline|slogan|strapline)\b", re.I), set(), {"tagline"}),
+    (re.compile(r"\b(badge|claim|seal|flash)\b", re.I), set(), {"claim_badge", "claim", "dietary"}),
+    (re.compile(r"\bingredient", re.I), set(), {"ingredients"}),
+    (re.compile(r"\bnutrition", re.I), set(), {"nutrition_facts"}),
+    (re.compile(r"\ballergen", re.I), set(), {"allergen"}),
+    (re.compile(r"\bproduct name\b", re.I), set(), {"product_name"}),
+    (re.compile(r"\bstorage\b|\bbest before\b", re.I), set(), {"storage"}),
+]
+# keep-nouns that name a value inside a bigger element, and the design layer as a whole
+_KEEP_FIELDS = [("serving_size", re.compile(r"\bserving\s+size\b|\bportion\b", re.I))]
+_KEEP_DESIGN_RE = re.compile(r"\b(colou?rs?|colou?r palette|illustrations?|images?|photos?|photography|graphics?|"
+                             r"artwork style|design)\b", re.I)
 _BAD_NAME_WORDS = {"change", "changed", "move", "moved", "pack", "switch", "replace", "replacing",
                    "remove", "drop", "add", "update", "increase", "decrease", "reduce", "make", "use",
                    "leave", "keep", "please", "send", "confirm", "check", "swap", "swapping"}
@@ -382,6 +489,8 @@ class IngOp:
     pos_unresolved: bool = False
     qids: list = field(default_factory=list)
     pos_q: str | None = None
+    only_drop: list = field(default_factory=list)   # 'use X only': other ingredients of X's kind to drop
+    only_done_by: list = field(default_factory=list)  # ...already removed by another request (ids)
 
     @property
     def old(self) -> str | None:
@@ -404,6 +513,10 @@ class _Ctx:
     vals: dict = field(default_factory=dict)  # computed values shared across builders
     extra_conflicts: list[Finding] = field(default_factory=list)
     consumed_unclear: set = field(default_factory=set)
+    # email keep-constraints resolved to artwork elements: [(KeepRequest, [element ids])]
+    keeps: list = field(default_factory=list)
+    keep_fields: dict = field(default_factory=dict)  # field name -> KeepRequest (e.g. serving_size)
+    keep_design: list = field(default_factory=list)  # [(KeepRequest, [logo/image ids])]: colours, illustrations
     auto: dict = field(default_factory=dict)  # qid -> answer applied from a rulebook default
 
 
@@ -415,6 +528,20 @@ class _Analyzer:
         self.consts = ctx.rules["constants"]
         self.els = {e.id: e for e in ctx.art.elements}
         self._omap: dict[str, list[int]] = {}
+        self._qtmpl: dict[str, tuple[str, dict]] = {}  # qid -> (rulebook template, its format values)
+        # a folding carton has 3+ panels; a 2-sided pouch / wrapper or a single label is a "pack"
+        pack = "carton" if len(ctx.art.panels) >= 3 else "pack"
+        ctx.vals.setdefault("pack", pack)
+        ctx.vals.setdefault("u", "g")
+        ctx.vals.setdefault("oz_unit", "oz")
+        ctx.vals.setdefault("net_word", "net weight")
+        ctx.vals.setdefault("round_note", "2 decimals")
+        ctx.vals.setdefault("Pack", pack.capitalize())
+
+    @property
+    def u(self) -> str:
+        """Base unit of the pack's amount: 'g' (weight) or 'mL' (volume)."""
+        return self.c.vals.get("u", "g")
 
     # -- answers / questions ----------------------------------------------------------------
     def ask(self, qid: str, key: str, tmpl: str | None = None, **ctx) -> str:
@@ -433,6 +560,7 @@ class _Analyzer:
                 opts.append(fmt(txt, full))
                 omap.append(i)
             self._omap[qid] = omap
+            self._qtmpl[qid] = (tmpl or qid, ctx)
             self.c.questions[qid] = Question(
                 id=qid, text=fmt(spec["text"], full), why=fmt(spec["why"], full), options=opts,
                 allow_free_text=bool(spec.get("allow_free_text", True)),
@@ -466,7 +594,9 @@ class _Analyzer:
         q = self.c.questions.get(qid)
         if q is None:
             return None
-        spec = self.rules["questions"].get(qid) or self.rules["questions"].get(re.sub(r"_\d+$", "", qid)) or {}
+        tmpl, qctx = self._qtmpl.get(qid, (qid, {}))
+        spec = (self.rules["questions"].get(tmpl) or self.rules["questions"].get(re.sub(r"_\d+$", "", qid))
+                or {})
         cands = spec.get("default") or []
         if isinstance(cands, dict):
             cands = [cands]
@@ -476,7 +606,7 @@ class _Analyzer:
                 continue
             if d.get("option") not in omap:
                 continue
-            return q.options[omap.index(d["option"])], fmt(d.get("why", ""), self.c.vals)
+            return q.options[omap.index(d["option"])], fmt(d.get("why", ""), {**self.c.vals, **qctx})
         return None
 
     def free_text(self, qid: str) -> str:
@@ -590,7 +720,7 @@ class _Analyzer:
             return "ingredient"
         if re.search(r"barcode|gtin|upc", e):
             return "barcode"
-        if re.search(r"marketing|copy|tagline", e):
+        if re.search(r"marketing|copy|tagline|slogan|strapline|claim|headline|message|\bline\b", e):
             return "marketing"
         if re.search(r"net|quantity|weight|pack size", e):
             return "net"
@@ -631,8 +761,10 @@ class _Analyzer:
         v["ingredient_changes"] = []
         ext = self.c.ext
         # the email keeps the barcode as is?  (remembered: a net-content change still needs a new GTIN)
+        self.resolve_keeps()
         v["barcode_kept"] = any(re.search(r"kept unchanged.*\b(barcode|gtin|upc)\b", p, re.I)
-                                for p in ext.unclear_points)
+                                for p in ext.unclear_points) or \
+            any(_KEEP_NOUN_ROLES[0][0].search(f"{k.target} {k.element}") for k in getattr(ext, "keep", []))
         has_barcode_change = any(self.kind_of(c) == "barcode" for c in ext.changes)
         for ch in ext.changes:
             kind = self.kind_of(ch)
@@ -651,9 +783,53 @@ class _Analyzer:
         v["has_barcode_change"] = has_barcode_change
         if v["ingredient_changes"]:
             self.rows_ingredients(v["ingredient_changes"])
+            for op, old in v.get("only_folded", []):
+                ids = {re.sub(r"[^\w]", "", d.split("(")[-1]) for d in op.only_done_by}
+                for r in self.c.rows:
+                    if r.key.split(".")[0] in ids:
+                        r.evidence.append(f"also carries out {op.ch.id} (\"{op.ch.source_quote}\"): "
+                                          f"'{_base_name(old)}' stays as the only {_kind_word(old)}")
+                        r.element_ids = list(dict.fromkeys(r.element_ids))
         # keep explicit rows in email order
         order = {c.id: i for i, c in enumerate(ext.changes)}
         self.c.rows.sort(key=lambda r: order.get(r.key.split(".")[0], 10_000))
+
+    def resolve_keeps(self) -> None:
+        """Each 'keep X as is' in the email becomes a constraint on concrete artwork elements: the quoted
+        text when it is printed, otherwise the elements whose role matches the noun (logo, barcode, …)."""
+        self.c.keeps = []
+        self.c.keep_fields = {}
+        self.c.keep_design = []
+        vis = [e for e in self.art.elements if e.visible]
+        for k in getattr(self.c.ext, "keep", []) or []:
+            tgt = _norm(k.target or "").lower()
+            noun = f"{k.element} {k.target}".lower()
+            fld = next((f for f, pat in _KEEP_FIELDS if pat.search(noun)), None)
+            if fld:  # a value inside a larger element (the serving size inside Nutrition Facts)
+                self.c.keep_fields[fld] = k
+                continue
+            if _KEEP_DESIGN_RE.search(noun) and not k.target.isupper():
+                # colours / illustrations / images: the whole design layer, whatever is drawn
+                self.c.keep_design.append((k, [e.id for e in vis if e.kind in ("logo", "image")]))
+                continue
+            ids: list[str] = []
+            if tgt:
+                ids = [e.id for e in vis if e.text and _norm(e.text).lower() == tgt]
+                if not ids:
+                    pat = re.compile(r"(?<!\w)" + re.escape(tgt) + r"(?!\w)", re.I)
+                    hits = [e for e in vis if e.text and pat.search(_norm(e.text))]
+                    # prefer the elements where the target is (nearly) the whole text
+                    short = [e for e in hits if len(_norm(e.text)) <= 2 * len(tgt) + 4]
+                    ids = [e.id for e in (short or hits)]
+            if not ids:
+                for pat, kinds, roles in _KEEP_NOUN_ROLES:
+                    if pat.search(noun):
+                        ids = [e.id for e in vis if e.kind in kinds or e.role in roles]
+                        break
+            self.c.keeps.append((k, ids))
+
+    def kept_ids(self) -> dict[str, object]:
+        return {i: k for k, ids in self.c.keeps + self.c.keep_design for i in ids}
 
     def build_unclear(self) -> None:
         """Every unclear point from the parser becomes a free-text question (nothing disappears)."""
@@ -687,14 +863,25 @@ class _Analyzer:
         v.update(new_g=new_g, old_g=old_g, net_change=ch, net_els=els, net_el=els[0] if els else None,
                  old_grams=num(old_g) if old_g else "?", racc=self.consts["racc_rte_cereal_g"],
                  racc_density=self.consts["racc_density_g_per_cup"])
+        unit = parse_amount(ch.new_value)[1]
+        u_txt = "mL" if unit == "mL" else "g"
+        v.update(u=u_txt, oz_unit="fl oz" if unit == "mL" else "oz", net_word="net contents" if unit == "mL" else "net weight",
+                 conv_note=(f"{self.consts['grams_per_oz']} g per oz" if unit != "mL" else f"{ML_PER_FL_OZ} mL per fl oz"))
         if new_g is not None:
-            d = net_declaration(new_g)
+            if unit == "mL":
+                d = net_volume_declaration(new_g, els[0].text if els else "")
+                nd = len(d["oz"].split(".")[1]) if "." in d["oz"] else 0
+                v["round_note"] = f"{nd} decimal{'s' if nd != 1 else ''} (as printed)"
+            else:
+                d = net_declaration(new_g)
+                d["text"] = styled_declaration(d, els[0].text if els else "")
             v.update(declaration=d["text"], grams=d["grams"], new_grams=num(new_g), oz=d["oz"],
                      oz_exact=d["oz_exact"], lb_clause=d["lb_clause"], net_citation=d["citation"],
                      net_decl=d)
-            v["change_phrase"] = (f"Pack size changes from {num(old_g)} g to {num(new_g)} g" if old_g
-                                  else f"Pack size changes to {num(new_g)} g")
-            v["net_change_arrow"] = f"{num(old_g)} g -> {num(new_g)} g" if old_g else f"to {num(new_g)} g"
+            v["change_phrase"] = (f"Pack size changes from {num(old_g)} {u_txt} to {num(new_g)} {u_txt}" if old_g
+                                  else f"Pack size changes to {num(new_g)} {u_txt}")
+            v["net_change_arrow"] = (f"{num(old_g)} {u_txt} -> {num(new_g)} {u_txt}" if old_g
+                                     else f"to {num(new_g)} {u_txt}")
         if new_g is not None and old_g:
             ratio = new_g / old_g
             v.update(ratio=num(ratio, 2), pct_increase=num(abs(ratio - 1) * 100, 0), grew=ratio > 1)
@@ -713,8 +900,11 @@ class _Analyzer:
             new_txt = v["declaration"]
             reason = fmt(fx["reason"], v)
             cite = fmt(fx["citation"], v)
-            arith = [f"{v['grams']}/{self.consts['grams_per_oz']} = {v['oz_exact']} oz → floor to 2 dp = {v['oz']} oz",
-                     f"{v['net_decl']['lb']} lb + {v['net_decl']['rem']} oz; declaration = {new_txt}",
+            ou = v["oz_unit"]
+            per = ML_PER_FL_OZ if v["u"] == "mL" else self.consts["grams_per_oz"]
+            arith = [f"{v['grams']}/{per} = {v['oz_exact']} {ou} → floor = {v['oz']} {ou}",
+                     (f"{v['net_decl']['lb']} pt + {v['net_decl']['rem']} fl oz" if v["u"] == "mL" else
+                      f"{v['net_decl']['lb']} lb + {v['net_decl']['rem']} oz") + f"; declaration = {new_txt}",
                      f"{cite}; {fx['extra_citation']}"]
         else:
             new_txt = (ch.new_value or "TBC").replace(" g", "g")
@@ -744,25 +934,83 @@ class _Analyzer:
                          "email", "explicit", conf, [], evid, [el.id], ch=ch)
 
     # -- marketing / barcode / other --------------------------------------------------------
+    _COPY_ROLES = ("tagline", "marketing_copy", "claim", "claim_badge", "other")
+
+    def copy_target(self, ch: ChangeRequest) -> tuple[ArtworkElement | None, str]:
+        """The printed copy a request means when it names it only by kind ('our current slogan').
+        Candidates are slogan-like texts; italic one-liners on the PDP score highest. Returns
+        (element, how it was chosen) or (None, why not)."""
+        kind = re.sub(r"^(?:marketing\s+)?", "", ch.element.lower()).strip()
+        want_claim = "claim" in kind
+        pdp = {p.name for p in self.art.panels if p.is_pdp}
+        roles = ("claim", "claim_badge") if want_claim else ("tagline", "marketing_copy")
+        cands = [e for e in self.art.elements if e.visible and e.kind == "text" and e.role in roles]
+        kept = self.kept_ids()
+        cands = [e for e in cands if e.id not in kept]
+
+        def score(e: ArtworkElement) -> float:
+            t = _norm(e.text)
+            sc = 2.0 if e.panel in pdp else 0.0
+            sc += 2.0 if re.search(r"italic|oblique", e.font or "", re.I) else 0.0
+            sc += 1.0 if 3 <= len(t.split()) <= 10 else 0.0
+            sc += 0.5 if not t.isupper() else -0.5
+            sc += 0.5 if e.role == ("claim" if want_claim else "tagline") else 0.0
+            return sc
+
+        if not cands:
+            return None, f"no {kind or 'copy'} found on the artwork"
+        ranked = sorted(cands, key=score, reverse=True)
+        if len(ranked) > 1 and score(ranked[0]) - score(ranked[1]) < 1.0:
+            # two equally plausible slogans: the brief does not guess
+            return None, (f"'{_norm(ranked[0].text)}' and '{_norm(ranked[1].text)}' are equally likely to be the "
+                          f"{kind or 'copy'} meant")
+        top = ranked[0]
+        return top, (f"the email names the {kind or 'copy'} without quoting it; the most slogan-like text is "
+                     f"'{_norm(top.text)}' ({top.role}, {top.panel}, {top.font or '?'} {top.size or '?'} pt)")
+
     def row_marketing(self, ch: ChangeRequest) -> None:
+        """One row per printed occurrence of the copy being replaced (all panels)."""
         hint = ch.current_value_hint or ""
-        r = locate_ex(self.art, hint)
-        rects, loc, el = r["rects"], r["loc"], r["el"]
-        cur = "—"
-        eids: list[str] = []
-        evid = [self.ev_find(hint, rects, loc)]
+        how = ""
+        if not hint.strip():
+            el0, how = self.copy_target(ch)
+            if el0 is None:
+                conf, e2 = self.src_conf(ch, False)
+                qid = self.ask(f"Q_COPY_{ch.id}", ch.id, tmpl="Q_COPY_TARGET", copy_kind=ch.element.lower(),
+                               copy_new=ch.new_value or "", copy_why=how)
+                a = self.c.answers.get(qid)
+                if not a:
+                    self.add_row(ch.id, ch.element, "—", f"TBC — which printed text is meant ({how})", NOT_FOUND, [],
+                                 "The email names the copy but not its current wording.", ch.source_quote,
+                                 "email", "explicit", min(conf, 0.5), [qid], [how] + e2, [], ch=ch)
+                    return
+                hint, how = _clean_answer(a), f"per your answer to {qid}"
+            else:
+                hint = _norm(el0.text)
+        occ = locate_all(self.art, hint)
+        if not occ:
+            r = locate_ex(self.art, hint)
+            occ = [(r["rects"], r["loc"], r["el"], r["span"])] if r["el"] is not None else []
+        conf, e2 = self.src_conf(ch, bool(occ))
         reason = "Marketing replaces the copy."
-        if el is not None:
-            cur = _norm(r["span"]) or _norm(hint)  # the located span, never the whole element text
-            eids = [el.id]
+        if not occ:
+            self.add_row(ch.id, "Marketing copy", "—", ch.new_value or "TBC", NOT_FOUND, [],
+                         reason, ch.source_quote, "email", "explicit", conf, [], [self.ev_find(hint, [], NOT_FOUND)] + e2,
+                         [], ch=ch)
+            return
+        for i, (rects, loc, el, span) in enumerate(occ):
+            cur = _norm(span) or _norm(hint)  # the located span, never the whole element text
+            evid = [self.ev_find(hint, rects, loc)] + ([how] if how else [])
+            if len(occ) > 1:
+                evid.append(f"occurrence {i + 1} of {len(occ)} on the artwork")
+            rsn = reason
             fit = self.fit_check(el, ch.new_value or "")
             if fit:
                 evid.append(fit[0])
                 if fit[1]:
-                    reason += " " + fit[1]
-        conf, e2 = self.src_conf(ch, el is not None)
-        self.add_row(ch.id, "Marketing copy", cur, ch.new_value or "TBC", loc, rects, reason,
-                     ch.source_quote, "email", "explicit", conf, [], evid + e2, eids, ch=ch)
+                    rsn += " " + fit[1]
+            self.add_row(ch.id if i == 0 else f"{ch.id}.{i + 1}", "Marketing copy", cur, ch.new_value or "TBC",
+                         loc, rects, rsn, ch.source_quote, "email", "explicit", conf, [], evid + e2, [el.id], ch=ch)
 
     def fit_check(self, el: ArtworkElement, new_text: str) -> tuple[str, str] | None:
         if not el.lines or not new_text or not el.size:
@@ -800,7 +1048,8 @@ class _Analyzer:
         els = self.barcode_els()
         if not els and ch is None:
             return
-        kept = bool(v.get("barcode_kept"))
+        kept = bool(v.get("barcode_kept")) and ch is None
+        v["barcode_not_kept"] = not kept
         if ch is not None:
             lead = "The barcode is left empty until GS1 issues the new GTIN."
             tail = ("The email leaves the barcode empty until GS1 issues it: keep the symbol's size and quiet "
@@ -816,6 +1065,8 @@ class _Analyzer:
             tail = ("The email does not mention the barcode. Keep the symbol's size and quiet zone as an "
                     "empty placeholder and HOLD this carton for press until GS1 issues the new GTIN.")
         v["barcode_q_lead"], v["barcode_reason_tail"] = lead, tail
+        v["barcode_q_ask"] = ("Which applies: hold it for a new GTIN, or keep it as the email says?" if kept
+                              else "Confirm it is HELD (not released to press)?")
         key0 = ch.id if ch is not None else "D1c"
         qid = self.ask("Q_BARCODE", key0)
         a, idx = self.ans(qid)
@@ -831,7 +1082,16 @@ class _Analyzer:
                 evid.append(f"content sheet UPC / Barcode = {self.c.spec.fields['UPC / Barcode']}")
             evid.append("GS1 rule 'Declared Net Content': net content change → new GTIN")
             status, new = "hold", new_hold
-            if a:
+            risk = None
+            if kept and not a:
+                # the email and the GS1 rule disagree: neither wins silently
+                status = "needs_input"
+                new = ("TBC — decision needed: the email keeps this barcode, but the new net content needs a new "
+                       "GTIN (see conflict, Q_BARCODE)")
+            if a and kept and idx == 2:
+                status, new = "proposed", f"Keep as is (per the email): {cur}"
+                risk = "Barcode kept although the declared net content changes: GS1 requires a new GTIN."
+            elif a:
                 digits = re.sub(r"\D", "", a)
                 if idx == 1 or len(digits) >= 11:
                     new = f"UPC-A {digits}" if len(digits) >= 11 else "UPC-A — GTIN digits to be supplied"
@@ -845,7 +1105,7 @@ class _Analyzer:
                 evid.append("derived: the email does not provide a new barcode"
                             + (" and says to keep the existing one" if kept else ""))
                 self.add_row(key, "Barcode / GTIN", cur, new, loc, rects, reason, fx["citation"], "rule",
-                             "derived", fx["confidence"], [qid], evid, eids, status=status)
+                             "derived", fx["confidence"], [qid], evid, eids, status=status, compliance_risk=risk)
         if kept:
             self.c.consumed_unclear.update(p for p in self.c.ext.unclear_points
                                            if re.search(r"kept unchanged.*\b(barcode|gtin|upc)\b", p, re.I))
@@ -953,6 +1213,17 @@ class _Analyzer:
             ops.append(op)
         live = [o for o in ops if o.status != "implausible"]
         v["ing_ops"] = ops
+        # 'use sunflower oil only' when sunflower oil is already listed: keep it as the only one of its
+        # kind; other ingredients of that kind are dropped (or are already removed by another request)
+        removed_by = {o.old: o.ch.id for o in live if o.op == "remove" and o.old}
+        for o in live:
+            if o.op == "replace" and o.old and ing_name(o.old) == ing_name(o.new_name):
+                kind = _kind_word(o.old)
+                st = o.finds[0][0]
+                same = [t for t in st["tokens"] if t != o.old and kind and _kind_word(t) == kind]
+                o.status = "only"
+                o.only_drop = [t for t in same if t not in removed_by]
+                o.only_done_by = [f"'{_base_name(t)}' ({removed_by[t]})" for t in same if t in removed_by]
 
         # 2. shared vals used by question texts --------------------------------------------------
         new_ops = [o for o in live if o.op != "remove"]
@@ -985,10 +1256,13 @@ class _Analyzer:
             self.ask("Q_ORGANIC", "")
             _, org_idx = self.ans("Q_ORGANIC")
         v["organic_idx"] = org_idx
-        if sw_new:
+        # a sweetener's percentage is only needed where the list declares one for what it replaces
+        sw_ask = [o for o in sw_new if o.status == "ok" and (o.op == "add" or re.search(r"\(\s*[\d.]+\s*%\s*\)", o.old or ""))]
+        v["sweet_pct_needed"] = bool(sw_ask)
+        if sw_ask:
             self.ask("Q_DATE_SYRUP", "")
-        dq_a, dq_idx = self.ans("Q_DATE_SYRUP") if sw_new else (None, None)
-        dq_free = self.free_text("Q_DATE_SYRUP") if sw_new else ""
+        dq_a, dq_idx = self.ans("Q_DATE_SYRUP") if sw_ask else (None, None)
+        dq_free = self.free_text("Q_DATE_SYRUP") if sw_ask else ""
         removed_tokens = {o.old for o in live if o.op == "remove" and o.old}
         for op in new_ops:
             for st, old, how in op.finds or [(None, None, "")]:
@@ -1009,21 +1283,22 @@ class _Analyzer:
             if op.status in ("ok",) and op.op == "add" and not op.sweet:
                 op.pos_q = f"Q_ING_POS_{op.ch.id}"
                 self.ask(op.pos_q, "", tmpl="Q_ING_POS", pos_new=op.new_name)
-            elif op.sweet and sw_new:
+            elif op.sweet and op in sw_ask:
                 op.pos_q = "Q_DATE_SYRUP"
 
         # 4. build the printed token for each live new ingredient --------------------------------
         org_prefix = "Organic " if org_idx == 0 and self.c.answers.get("Q_ORGANIC") else ""
+        case = _list_case(first["tokens"]) if first else "title"
         for op in new_ops:
             if op.status not in ("ok",):
                 continue
-            name = op.new_name
+            name = op.new_name.lower() if case == "lower" else op.new_name
             if org_prefix and not name.lower().startswith("organic"):
                 name = org_prefix + name
             own_pct = re.search(r"\(\s*\d+(?:\.\d+)?\s*%\s*\)", (op.ch.new_value or ""))
             pct = ""
             old = op.old
-            if not own_pct and ((old and re.search(r"\(\s*[\d.]+\s*%\s*\)", old)) or op.sweet):
+            if not own_pct and ((old and re.search(r"\(\s*[\d.]+\s*%\s*\)", old)) or op.pos_q == "Q_DATE_SYRUP"):
                 free = dq_free if op.sweet else self.free_text(op.pos_q) if op.pos_q else ""
                 m = re.search(r"(\d+(?:\.\d+)?)\s*%", free or "")
                 pct = f" ({m.group(1)}%)" if m else " (TBC%)"
@@ -1043,6 +1318,11 @@ class _Analyzer:
 
         # 5. apply every op to every printed list ------------------------------------------------
         for op in live:
+            if op.status == "only":
+                for st, _old, _how in op.finds:
+                    for t in op.only_drop:
+                        st["full"] = remove_token(st["full"], t)
+                continue
             if op.status not in ("ok", "merge"):
                 continue
             for st, old, how in op.finds:
@@ -1136,6 +1416,20 @@ class _Analyzer:
                     reason = (f"The request would introduce '{op.new_name}', which the ingredient list already "
                               f"contains ('{op.dup_existing}'). The list is left unchanged until you decide.")
                     status = "needs_input"
+                elif op.status == "only" and not op.only_drop:
+                    # 'use X only (remove Y)': the removal row already makes X the only one of its kind,
+                    # so this request is merged into it instead of a no-op row of its own
+                    v.setdefault("only_folded", []).append((op, old))
+                    continue
+                elif op.status == "only":
+                    kind = _kind_word(old)
+                    drop = [_base_name(t) for t in op.only_drop]
+                    new = (f"Keep '{_base_name(old)}' as the only {kind}"
+                           + (f"; remove {_join([repr(d) for d in drop])}" if drop else "")
+                           + (f" ({_join(op.only_done_by)} removed as requested)" if op.only_done_by else "")
+                           + f" — the list then reads {', '.join(new_tokens)}")
+                    reason = (f"The email asks for '{op.new_name}' only. It is already printed, so it stays where it is "
+                              f"and is the only {kind} left in the list.")
                 elif op.status == "cancelled":
                     new = "No change — request cancelled by the user"
                     reason = f"The user cancelled the change that would have duplicated '{op.dup_existing}'."
@@ -1218,6 +1512,10 @@ class _Analyzer:
         if eff:
             self.d_fop()
             self.d_ingredient_order()
+            self.d_claims_naming_ingredients()
+            self.d_allergen_statement()
+        if eff or (net_ok and v.get("single_serving")):
+            self.d_nutrient_claims()
         if v.get("organic_present") and any(o.op != "remove" and o.status != "cancelled" for o in ops
                                             if o.status != "implausible"):
             self.d_organic()
@@ -1303,29 +1601,43 @@ class _Analyzer:
                 reason += " WARNING: " + risk + "."
                 evid.append("COMPLIANCE RISK: user chose to keep the net quantity off the PDP")
                 conf = 0.4
-            self.add_row(key, fx["element"], cur, new, loc, rects, reason, fx["citation"], "rule", "derived",
-                         conf, [qid], evid, eids, primary_q=qid, compliance_risk=risk)
+            row = self.add_row(key, fx["element"], cur, new, loc, rects, reason, fx["citation"], "rule", "derived",
+                               conf, [qid], evid, eids, primary_q=qid, compliance_risk=risk)
+            row.depends_on = [v["net_change"].id] if v.get("net_change") else []
 
     # D2 / D3 ----------------------------------------------------------------------------------
     def prepare_serving(self) -> None:
+        """Facts about the printed serving size. Policy: a pack-size change never changes the
+        serving size by itself (the serving is per eating occasion, not per pack). The serving
+        only changes when (a) the pack is a single serving (101.9(b)(6): the whole pack is the
+        serving) or (b) the printed serving cannot be used (no unit) and someone supplies it."""
         v, nf = self.c.vals, self.nf_el()
         txt = nf.text
-        s = re.search(r"Serving size\s+(.*?)(?=\s+Amount per serving|\s+Calories|$)", txt)
+        s = re.search(r"Serving size\s+(.*?)(?=\s+Amount per serving|\s+Calories|\s+\d+\s+servings?\b|$)", txt)
         serving_txt = _norm(s.group(1)) if s else ""
-        gm = re.search(r"(\d+(?:\.\d+)?)\s*(?:g|grams?)\b", serving_txt) or \
+        su = "mL" if self.u == "mL" else "g"
+        gm = (re.search(r"(\d+(?:\.\d+)?)\s*(?:ml)\b", serving_txt, re.I) if su == "mL" else
+              re.search(r"(\d+(?:\.\d+)?)\s*(?:g|grams?)\b", serving_txt)) or \
             re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", serving_txt)
         serving_g = float(gm.group(1)) if gm else None
         has_unit = bool(re.search(r"\d\s*(g|ml|oz)\b", serving_txt, re.I))
-        has_household = bool(re.search(r"cup|tbsp|tsp|piece|slice|biscuit|bar|\bfl\b", serving_txt, re.I))
+        has_household = bool(re.search(r"cup|tbsp|tsp|piece|slice|biscuit|bar|pouch|pack|\bfl\b", serving_txt, re.I))
         defect = ("no unit and no household measure" if not has_unit and not has_household else
                   "no gram unit" if not has_unit else "no household measure" if not has_household else "")
         racc = float(self.consts["racc_rte_cereal_g"])
         new_g = float(v["new_g"]) if v.get("new_g") is not None else None
+        single = bool(re.search(r"\b(1|one)\s+serving\s+per\s+(container|package|pack)\b", txt, re.I))
+        # the 60 g RACC only applies to ready-to-eat cereal: say so only when the artwork is one
+        names = " ".join(e.text for e in self.art.elements if e.role in ("product_name", "brand") and e.visible)
+        cereal = bool(re.search(r"granola|cereal|muesli|flakes|clusters", names, re.I))
         v.update(serving_txt=serving_txt, serving_g_current=serving_g,
                  serving_g=num(serving_g) if serving_g else "?", serving_current=f"Serving size {serving_txt}".strip(),
                  serving_has_unit=has_unit, serving_has_household=has_household, serving_defect=defect,
-                 serving_defect_paren=f" ({defect})" if defect else "")
-        v["serving_q_lead"] = (f"Which serving size should the {num(new_g)} g Nutrition Facts panel use?" if new_g
+                 serving_defect_paren=f" ({defect})" if defect else "", single_serving=single,
+                 is_cereal=cereal, serving_keep_ok=bool(has_unit and serving_g))
+        kreq = self.c.keep_fields.get("serving_size")
+        v["serving_keep_email"] = _norm(kreq.source_quote) if (kreq and serving_g) else ""
+        v["serving_q_lead"] = (f"Which serving size should the {num(new_g)} {self.u} Nutrition Facts panel use?" if new_g
                                else "Which serving size should the Nutrition Facts panel use?")
         lab85 = lab60 = "?"
         if new_g:
@@ -1336,12 +1648,11 @@ class _Analyzer:
                 v["servings_85"] = lab85
         opt_cur = ""
         if serving_g:
-            opt_cur = f"{num(serving_g)} g (keep current)" + (f" -> {lab85} servings per container" if new_g else "")
-            opt_cur += (f" — note: the serving size must be the household measure closest to the {num(racc)} g RACC "
-                        f"(21 CFR 101.9(b)), so {num(serving_g)} g may not be compliant")
+            unit = self.u if has_unit else f"{self.u} (unit assumed — not printed)"
+            opt_cur = f"{num(serving_g)} {unit} (keep current)" + (f" -> {lab85} servings per container" if new_g else "")
         v["serving_opt_current"] = opt_cur
-        v["serving_opt_racc"] = f"{num(racc)} g (RACC for RTE cereal)" + \
-            (f" -> {lab60} servings per container" if new_g else "")
+        v["serving_opt_racc"] = (f"{num(racc)} g (RACC for RTE cereal)" + (f" -> {lab60} servings per container"
+                                                                           if new_g else "")) if cereal else ""
 
     def chosen_serving(self, a, idx, cur_g, racc) -> float | None:
         if not a:
@@ -1350,15 +1661,15 @@ class _Analyzer:
             return cur_g
         if idx == 1:
             return racc
-        m = re.search(r"(\d+(?:\.\d+)?)\s*(?:g|grams?)\b", a) or re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", a)
+        m = re.search(r"(\d+(?:\.\d+)?)\s*(?:g|grams?|ml)\b", a, re.I) or re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", a)
         return float(m.group(1)) if m else None
 
     def d_servings(self) -> None:
         v, nf = self.c.vals, self.nf_el()
         fx = self.rule_fx("net_quantity_change", "D2")
-        m = re.search(r"(\d+)\s+servings?\s+per\s+container", nf.text, re.I)
-        if not m:
-            return
+        m = re.search(r"(?:about\s+)?(\d+)\s+servings?\s+per\s+(?:container|package|pack)", nf.text, re.I)
+        if not m or v.get("single_serving"):
+            return  # a single-serving pack stays 1 serving; its serving size follows the pack (D3)
         cur_n = int(m.group(1))
         cur_phrase = m.group(0)
         serving_g = v.get("serving_g_current")
@@ -1366,74 +1677,152 @@ class _Analyzer:
         evid = [self.ev_find(cur_phrase, rects, loc)]
         new_g = float(v["new_g"])
         racc = float(self.consts["racc_rte_cereal_g"])
-        if serving_g:
-            raw85 = new_g / serving_g
-            lab85 = v["servings_85"]
-            evid.append(f"{num(new_g)}/{num(serving_g)} = {raw85:.2f} → {lab85} (101.9(b)(8)(i): nearest whole number, "
-                        f"'about' when rounded)")
-        else:
-            raw85, lab85 = None, "?"
-        raw60 = new_g / racc
-        lab60 = v["servings_60"]
-        evid.append(f"{num(new_g)}/{num(racc)} (RACC) = {raw60:.2f} → {lab60}")
         old_g = v.get("old_g")
-        v.update(servings_raw=f"{raw85:.2f}" if raw85 else "?", servings_85=lab85, servings_60=lab60,
-                 servings_count=cur_n,
-                 servings_current=f"{cur_n} servings per container (= {cur_n} × {num(serving_g) if serving_g else '?'} g = "
-                                  f"{num(cur_n * serving_g) if serving_g else '?'} g, vs {num(old_g) if old_g else '?'} g declared)")
+        v.update(servings_count=cur_n,
+                 servings_current=f"{cur_n} servings per container (= {cur_n} × {num(serving_g) if serving_g else '?'} {self.u} = "
+                                  f"{num(cur_n * serving_g) if serving_g else '?'} {self.u}, vs {num(old_g) if old_g else '?'} {self.u} declared)")
         qid = "Q_SERVING"
         self.ask(qid, "D2")
         a, idx = self.ans(qid)
         chosen = self.chosen_serving(a, idx, serving_g, racc)
         v["chosen_serving_g"] = chosen
         if chosen:
-            lab = servings_label(new_g / chosen)
+            raw = new_g / chosen
+            lab = servings_label(raw)
             new = f"{lab} servings per container"
-            evid.append(f"answer → serving {num(chosen)} g → {num(new_g)}/{num(chosen)} = {new_g / chosen:.2f} → {lab}")
+            calc = f"{num(new_g)}/{num(chosen)} = {raw:.2f} → {lab}"
+            how = ("the printed serving size is kept" if serving_g and abs(chosen - serving_g) < 1e-9
+                   else "per the answer to Q_SERVING")
+            evid.append(f"serving {num(chosen)} {self.u} ({how}) → {calc} (101.9(b)(8)(i): nearest whole number, "
+                        f"'about' when rounded)")
         else:
-            new = (f"TBC — {lab85} if {num(serving_g) if serving_g else '?'} g, {lab60} if {num(racc)} g RACC "
-                   f"(awaiting Q_SERVING)")
+            if serving_g:
+                evid.append(f"if {num(serving_g)} {self.u}: {num(new_g)}/{num(serving_g)} = {new_g / serving_g:.2f} → {v['servings_85']}")
+            if v.get("is_cereal"):
+                evid.append(f"if the {num(racc)} g RACC: {num(new_g)}/{num(racc)} = {new_g / racc:.2f} → {v['servings_60']}")
+            alts = [f"{v['servings_85']} if {num(serving_g)} {self.u}" if serving_g else ""]
+            if v.get("is_cereal"):
+                alts.append(f"{v['servings_60']} if {num(racc)} g RACC")
+            new = f"TBC — {', '.join(x for x in alts if x) or 'serving size needed'} (awaiting Q_SERVING)"
+            calc = f"{num(new_g)} / serving size (awaiting Q_SERVING)"
         v["servings_new"] = new
-        self.add_row("D2", fx["element"], cur_phrase, new, loc, rects, fmt(fx["reason"], v), fx["citation"],
-                     "rule", "derived", fx["confidence"], [qid], evid, [el.id] if el else [], primary_q=qid)
+        v["servings_calc"] = calc
+        net_key = v["net_change"].id if v.get("net_change") else None
+        d2 = self.add_row("D2", fx["element"], cur_phrase, new, loc, rects, fmt(fx["reason"], v), fx["citation"],
+                          "rule", "derived", fx["confidence"], [qid], evid, [el.id] if el else [], primary_q=qid)
+        d2.depends_on = [k for k in (net_key,) if k]
+        # the same count printed elsewhere ('10 SERVINGS PER PACK', 'Serves 10') must follow the panel
+        lab = servings_label(new_g / chosen) if chosen else None
+        pat = re.compile(rf"\b(?:about\s+)?{cur_n}(?=\s+(?:servings?|portions?)\b)|(?<=\bserves\s){cur_n}\b|"
+                         rf"(?<=\bmakes\s){cur_n}\b", re.I)
+        n = 1
+        for e in self.art.elements:
+            if not e.visible or e.kind != "text" or e.role == "nutrition_facts" or not pat.search(e.text):
+                continue
+            n += 1
+            m = pat.search(e.text)
+            if lab:
+                rep = lab.upper() if e.text.isupper() else lab
+                new_txt = e.text[:m.start()] + rep + e.text[m.end():]
+            else:
+                new_txt = "TBC — follows the servings per container (D2) once the serving size is set"
+            rects2, loc2 = self.el_rects(e, m.group(0))
+            row = self.add_row(f"D2.{n}", "Servings count printed outside the Nutrition Facts", _norm(e.text),
+                               _norm(new_txt), loc2, rects2,
+                               f"'{_norm(e.text)}' repeats the servings per container, which changes "
+                               f"({cur_n} -> {lab or 'TBC'}); every copy on the pack must match the Nutrition Facts.",
+                               fx["citation"], "rule", "derived", fx["confidence"], [qid],
+                               [self.ev_find(m.group(0), rects2, loc2), f"servings count repeated on {e.panel}"],
+                               [e.id], primary_q=qid)
+            row.depends_on = ["D2"] + d2.depends_on
 
     def d_serving_size(self) -> None:
         v, nf = self.c.vals, self.nf_el()
         fx = self.rule_fx("serving_size_present", "D3")
         if not v.get("serving_txt") and "Serving size" not in nf.text:
             return
-        if v["serving_has_unit"] and v["serving_has_household"]:
-            return
         cur = v["serving_current"]
+        cur_g = v.get("serving_g_current")
+        new_g = v.get("new_g")
         rects, loc, el = locate(self.art, cur)
+        eids = [el.id] if el else []
         evid = [self.ev_find(cur, rects, loc),
                 f"serving size text '{v['serving_txt']}': unit {'present' if v['serving_has_unit'] else 'MISSING'}, "
                 f"household measure {'present' if v['serving_has_household'] else 'MISSING'}"]
+
+        # (a) single-serving pack: the serving IS the pack, so it follows the new net weight
+        if v.get("single_serving"):
+            if new_g is None or not cur_g or abs(float(new_g) - cur_g) < 1e-9:
+                return
+            if self.c.keep_fields.get("serving_size"):
+                # the email keeps the serving, the single-serving rule moves it with the pack: surface it
+                q = _norm(self.c.keep_fields["serving_size"].source_quote)
+                v["serving_keep_conflict"] = q
+                evid.append(f"email: \"{q}\"")
+                self.add_row("D3", "Serving size (single-serving pack)", cur,
+                             f"TBC — decision needed: the email keeps the serving at {num(cur_g)} {self.u}, but a "
+                             f"single-serving pack declares the whole pack ({num(new_g)} {self.u}) as the serving",
+                             loc, rects, "The email's constraint and the single-serving rule disagree; neither is "
+                             "applied silently.", "21 CFR 101.9(b)(6)", "rule", "derived", 0.85, [], evid, eids,
+                             status="needs_input")
+                return
+            new = "Serving size " + re.sub(r"\d+(?:\.\d+)?(\s*)(g|grams?|ml)\b",
+                                           lambda m: f"{num(new_g)}{m.group(1)}{m.group(2)}",
+                                           v["serving_txt"], count=1)
+            evid.append("Nutrition Facts declares 1 serving per container → the whole pack is the serving")
+            evid.append(f"pack {num(v.get('old_g'))} {self.u} → {num(new_g)} {self.u}, so the serving follows: {num(cur_g)} {self.u} → {num(new_g)} {self.u}")
+            reason = (f"This is a single-serving pack (the panel says 1 serving per container), so the serving size "
+                      f"is the whole pack and follows the new net weight ({num(cur_g)} {self.u} -> {num(new_g)} {self.u}). "
+                      f"Servings per container stay 1.")
+            row = self.add_row("D3", "Serving size (single-serving pack)", cur, new, loc, rects, reason,
+                               "21 CFR 101.9(b)(6)", "rule", "derived", 0.85, [], evid, eids, status="proposed")
+            row.depends_on = [v["net_change"].id] if v.get("net_change") else []
+            return
+
+        # (b) printed serving has a unit: kept. A change only comes from an explicit answer.
+        a, idx = self.ans("Q_SERVING") if "Q_SERVING" in self.c.questions else (None, None)
+        chosen = v.get("chosen_serving_g")
+        if v["serving_has_unit"] and not (a and chosen and cur_g and abs(chosen - cur_g) > 1e-9):
+            if v["serving_has_household"] or self.c.keep_fields.get("serving_size"):
+                return  # the line is complete, or the email keeps it exactly as printed
+            tail = (f" The {num(self.consts['racc_rte_cereal_g'])} g RACC for ready-to-eat cereal "
+                    f"(21 CFR 101.12 Table 2) is a reference for that check; it is not applied here."
+                    if v.get("is_cereal") else "")
+            new = (f"Keep '{cur}' (unchanged). Recommended: add the household measure in front of the grams "
+                   f"(e.g. cups, pieces), measured by the product team.")
+            reason = (f"The serving size '{cur}' is printed with a unit, and the email does not change it, so it "
+                      f"stays as is: a bigger or smaller pack changes the number of servings, not the serving. "
+                      f"US labels give the serving in a common household measure followed by the metric amount; "
+                      f"this line has only the metric amount (a pre-existing gap, not caused by this change).{tail}")
+            row = self.add_row("D3", "Serving size line (household measure)", cur, new, loc, rects, reason,
+                               "21 CFR 101.9(b)(5)", "rule", "derived", 0.6, [], evid, eids, status="proposed")
+            row.optional = True
+            return
+
+        # (c) the printed serving cannot be used as is (no unit) or someone chose a new one
         qid = "Q_SERVING"
         self.ask(qid, "D3")
         a, idx = self.ans(qid)
-        cur_g = v.get("serving_g_current")
-        chosen = v.get("chosen_serving_g")
         math = ""
         if cur_g and v.get("old_g"):
             n = re.search(r"(\d+)\s+servings", nf.text)
             if n:
                 prod = int(n.group(1)) * cur_g
                 if abs(prod - float(v["old_g"])) / float(v["old_g"]) > 0.05:
-                    math = (f"Also {n.group(1)} × {num(cur_g)} g = {num(prod)} g does not equal the "
-                            f"{num(v['old_g'])} g net weight.")
+                    math = (f"Also {n.group(1)} × {num(cur_g)} {self.u} = {num(prod)} {self.u} does not equal the "
+                            f"{num(v['old_g'])} {self.u} net weight.")
         v["serving_math"] = math
         if a and chosen:
             hh = re.search(r"\d+(?:/\d+)?\s*(?:\d+/\d+)?\s*cups?", a, re.I)
             hh_txt = hh.group(0) if hh else "__ cup"
-            new = f"Serving size {hh_txt} ({num(chosen)} g)"
+            new = f"Serving size {hh_txt} ({num(chosen)} {self.u})"
             if not hh:
                 evid.append("household measure still to be supplied by the product team ('__ cup')")
         else:
-            new = "TBC — Serving size __ cup(s) (__ g) — household measure and unit awaited (Q_SERVING)"
+            new = "TBC — Serving size __ (__ g) — unit and household measure awaited (Q_SERVING)"
         v["serving_new"] = new
         self.add_row("D3", fx["element"], cur, new, loc, rects, fmt(fx["reason"], v), fx["citation"],
-                     "rule", "derived", fx["confidence"], [qid], evid, [el.id] if el else [], primary_q=qid)
+                     "rule", "derived", fx["confidence"], [qid], evid, eids, primary_q=qid)
 
     # D4 ---------------------------------------------------------------------------------------
     def op_phrase(self, o: IngOp) -> str:
@@ -1491,15 +1880,33 @@ class _Analyzer:
         if not nf:
             return
         fx = self.rule_fx("sweetener_added_or_changed", "D5")
-        m = re.search(r"Incl\.?\s*[\d.]+\s*g\s*Added Sugars\s*[\d.]+\s*%", nf.text)
-        if not m:
-            return
-        cur = m.group(0)
-        rects, loc, el = locate(self.art, cur)
+        m = re.search(r"(?:Incl\.?|Includes)\s*[\d.]+\s*g\s*Added Sugars(?:\s*[\d.]+\s*%)?", nf.text, re.I)
         ops = v["sweet_ops"]
         sugars, remaining, new_sw = self.sugar_state()
         removed = set(v.get("removed_sugar_tokens") or [])
-        parts = [f"'{o.new_name}' is a sugar-type ingredient, so it counts as added sugar" for o in ops if o.new_tok]
+        if not m:
+            # no Added Sugars line at all: required once the formula has a sugar-type ingredient
+            left = [_no_pct(t) for t in remaining] + [o.new_name for o in ops if o.new_tok]
+            left = list(dict.fromkeys(x for x in left if x))
+            if not left:
+                return
+            rects, loc = self.el_rects(nf)
+            cur = "Nutrition Facts panel (Added Sugars line missing)"
+            evid = [self.ev_find("Added Sugars", [], loc) + " (absent from the panel)",
+                    f"sugar-type ingredients after the change: {_join(left)} (101.9(c)(6)(iii))"]
+            qid = "Q_NUTRITION"
+            self.ask(qid, "D5")
+            reason = (f"After the change the formula contains {_join(left)}, which count as added sugars, but the "
+                      f"Nutrition Facts panel has no 'Includes __ g Added Sugars' line. It is required under Total "
+                      f"Sugars; the value comes with the recalculated panel.")
+            self.add_row("D5", fx["element"], cur,
+                         "TBC — add 'Includes __ g Added Sugars __%' under Total Sugars (value from the product team)",
+                         loc, rects, reason, fx["citation"], "rule", "derived", fx["confidence"], [qid], evid,
+                         [nf.id], primary_q=qid)
+            return
+        cur = m.group(0)
+        rects, loc, el = locate(self.art, cur)
+        parts = [f"'{_base_name(o.new_tok)}' is a sugar-type ingredient, so it counts as added sugar" for o in ops if o.new_tok]
         parts += [f"removing '{_base_name(o.old)}' changes the added-sugars amount" for o in ops
                   if o.old and (o.op == "remove" or o.status == "merge")]
         v["d5_lead"] = "; ".join(parts) or "the sugar-type ingredients change"
@@ -1520,10 +1927,11 @@ class _Analyzer:
         a, idx = self.ans(qid)
         new, status = fx["new"], None
         if a:
+            word = "Includes" if cur.lower().startswith("includes") else "Incl."
             if idx == 2:
                 new, status = "HOLD — Added Sugars value held until lab data arrives", "hold"
             else:
-                new = f"TBC — Incl. __g Added Sugars __% (value to be computed; per answer: {a})"
+                new = f"TBC — {word} __g Added Sugars __% (value to be computed; per answer: {a})"
         self.add_row("D5", fx["element"], cur, new, loc, rects, fmt(fx["reason"], v), fx["citation"], "rule",
                      "derived", fx["confidence"], [qid], evid, [el.id] if el else [], status=status, primary_q=qid)
 
@@ -1625,27 +2033,50 @@ class _Analyzer:
             old_name = _base_name(o.old or o.ch.current_value_hint or "")
             pos = toks.index(o.old) + 1 if o.old in toks else None
             where = f" (position {pos} of {len(toks)})" if pos else ""
+            if o.status == "only":
+                for t in o.only_drop:
+                    parts.append(f"removing '{_base_name(t)}' shifts the weight share of the remaining ingredients")
+                    changed.append("the remaining ingredients")
+                continue
+            if o.new_tok:
+                o_new = _base_name(o.new_tok)
+            else:
+                o_new = o.new_name
             if o.status == "merge":
                 parts.append(f"the combined weight of '{_base_name(o.dup_existing)}' decides its position")
             elif o.op == "remove":
                 parts.append(f"removing '{old_name}'{where} shifts the weight share of the remaining ingredients")
                 changed.append("the remaining ingredients")
             elif o.op == "add":
-                parts.append(f"'{o.new_name}' needs a position by weight")
-                changed.append(o.new_name)
+                parts.append(f"'{o_new}' needs a position by weight")
+                changed.append(o_new)
             else:
-                parts.append(f"'{o.new_name}' may weigh differently from the '{old_name}' it replaces"
+                parts.append(f"'{o_new}' may weigh differently from the '{old_name}' it replaces"
                              f"{(' ' + where.strip()) if where else ''}")
-                changed.append(o.new_name)
+                changed.append(o_new)
         v["order_clause"] = "; ".join(parts)
         v["oat_pct"] = quant
         v["d8_new"] = (f"confirm the percentage declarations (e.g. {quant}) and the position by weight of "
                        f"{_join(dict.fromkeys(changed)) or 'the changed ingredients'}")
-        sweet_q = any(o.sweet and o.op != "remove" for o in v["eff_ops"])
-        qid = "Q_DATE_SYRUP" if sweet_q else None
+        # percentages are only asked for where the printed list declares them (or a new sweetener
+        # needs one, per step 3); without declared % the order check is advice, not a TBC
+        qid = "Q_DATE_SYRUP" if v.get("sweet_pct_needed") else None
         new = fmt(fx["new"], v)
         status = None
-        if qid:
+        optional = False
+        if not pcts:
+            optional = True
+            quant = toks[0]
+            rects, loc = self.el_rects(ing, quant)
+            evid[0] = self.ev_find(quant, rects, loc)
+            evid[1] = "no percentages are declared on the list: only the order by weight can change"
+            evid[2] = "declared percentages: none"
+            v["oat_pct"] = quant
+            new = (f"Recommended check: confirm the order by weight still holds "
+                   f"({_join(dict.fromkeys(changed)) or 'the changed ingredients'}). "
+                   f"Proposed full statement for the designer: {v['ing_new_text']}")
+            status = "proposed"
+        elif qid:
             self.ask(qid, "D8")
             a, idx = self.ans(qid)
             if a:
@@ -1657,9 +2088,15 @@ class _Analyzer:
                 new = f"{new}. Proposed full statement for the designer: {v['ing_new_text']}"
         else:
             new = f"{new}. Proposed full statement for the designer: {v['ing_new_text']}"
-        self.add_row("D8", fx["element"], quant, new, loc, rects, fmt(fx["reason"], v), fx["citation"],
-                     "rule", "derived", fx["confidence"], [qid] if qid else [], evid, [ing.id],
-                     status=status, primary_q=qid)
+        reason = fmt(fx["reason"], v) if not optional else (
+            f"Ingredients are listed in descending order of predominance by weight; {v['order_clause']}. The list "
+            f"declares no percentages, so only the order can change: worth a check by the product team, nothing "
+            f"to fill in.")
+        row = self.add_row("D8", "Ingredient order by weight" if optional else fx["element"], quant, new, loc,
+                           rects, reason, fx["citation"],
+                           "rule", "derived", fx["confidence"], [qid] if qid else [], evid, [ing.id],
+                           status=status, primary_q=qid)
+        row.optional = optional
 
     # D9 ---------------------------------------------------------------------------------------
     def d_organic(self) -> None:
@@ -1713,13 +2150,170 @@ class _Analyzer:
         a, idx = self.ans(qid)
         new = fmt(fx["new"], v)
         if a:
-            new = {0: "No change — same carton (fill volume confirmed)",
-                   1: "New dieline — artwork must be re-flowed to the new carton"}.get(idx, f"Per answer — {a}")
-        evid = [f"{v['new_grams']}/{v['old_grams']} = {v['ratio']} → +{v['pct_increase']} % product in the same carton",
-                f"dieline: {len(self.art.panels)} panels detected, carton structure unchanged by the email"]
-        self.add_row("D10", fx["element"], "Existing carton / dieline", new, "Whole carton (dieline)", [],
-                     fmt(fx["reason"], v), fx["citation"], "rule", "derived", fx["confidence"], [qid], evid, [],
+            new = {0: f"No change — same {v['pack']} (fill volume confirmed)",
+                   1: f"New dieline — artwork must be re-flowed to the new {v['pack']}"}.get(idx, f"Per answer — {a}")
+        evid = [f"{v['new_grams']}/{v['old_grams']} = {v['ratio']} → +{v['pct_increase']} % product in the same {v['pack']}",
+                f"dieline: {len(self.art.panels)} panels detected, {v['pack']} structure unchanged by the email"]
+        self.add_row("D10", fmt(fx["element"], v), f"Existing {v['pack']} / dieline", new,
+                     f"Whole {v['pack']} (dieline)", [], fmt(fx["reason"], v), fx["citation"], "rule", "derived", fx["confidence"], [qid], evid, [],
                      primary_q=qid)
+
+    # D13 / D14 / D15 -------------------------------------------------------------------------
+    def _gone_ingredients(self) -> list[tuple[str, str]]:
+        """(printed token, what replaces it or '') for every ingredient that leaves the recipe."""
+        out = []
+        for o in self.c.vals.get("eff_ops") or []:
+            if o.status == "only":
+                out += [(t, "") for t in o.only_drop]
+            elif o.op == "remove" and o.old:
+                out.append((o.old, ""))
+            elif o.op == "replace" and o.old and o.status in ("ok", "merge"):
+                out.append((o.old, o.new_name))
+        return out
+
+    def _row_eids(self) -> set[str]:
+        return {e for r in self.c.rows for e in r.element_ids}
+
+    def d_claims_naming_ingredients(self) -> None:
+        """A claim / slogan / product text that names an ingredient leaving the recipe becomes untrue."""
+        gone = self._gone_ingredients()
+        if not gone:
+            return
+        taken = self._row_eids()
+        n = 0
+        for el in self.art.elements:
+            if (not el.visible or el.kind != "text" or el.id in taken or
+                    el.role in ("ingredients", "nutrition_facts", "allergen", "producer", "storage", "net_quantity")):
+                continue
+            for tok, repl in gone:
+                name = _base_name(tok)
+                words = name.lower().split()
+                core = [w for w in words if w not in _ING_FORM_WORDS]
+                pats = [r"(?<![a-z])" + _plural_pat(words[-1]) if len(words) == 1 else
+                        r"(?<![a-z])" + re.escape(name.lower()) + r"(?![a-z])"]
+                if core and core != words:  # 'sesame seeds' is also named as 'toasted sesame'
+                    pats.append(r"(?<![a-z])" + re.escape(" ".join(core)) + r"(?![a-z])")
+                hit = next((re.search(p_, el.text.lower()) for p_ in pats if re.search(p_, el.text.lower())), None)
+                if not hit:
+                    continue
+                name = el.text[hit.start():hit.end()] if hit.group(0) != name.lower() else name
+                n += 1
+                rects, loc = self.el_rects(el, name)
+                if not rects:
+                    rects, loc = locate_element(el)
+                hint = (f"; e.g. name the new ingredient ('{re.sub(re.escape(name), repl.lower(), el.text, flags=re.I)}') "
+                        f"if the brand team approves" if repl else "")
+                new = f"Remove or reword: '{name}' is no longer in the recipe{hint}"
+                reason = (f"'{_norm(el.text)}' names {name}, which this change takes out of the recipe"
+                          f"{' (replaced by ' + repl + ')' if repl else ''}. Label text that names an ingredient "
+                          f"the product no longer contains is false or misleading.")
+                evid = [self.ev_find(name, rects, loc),
+                        f"'{name}' leaves the ingredient list (email request)",
+                        f"element role '{el.role}' on {el.panel}"]
+                self.add_row(f"D13.{n}" if n > 1 else "D13", f"{role_label(el).capitalize()} naming a removed ingredient",
+                             _norm(el.text), new, loc, rects, reason, "FD&C Act §403(a)(1) (false or misleading labeling)",
+                             "rule", "derived", 0.85, [], evid, [el.id], status="proposed")
+                break
+
+    @staticmethod
+    def rewrite_allergen_statement(text: str, lost: list[str], add: list[str]) -> str | None:
+        """The printed 'Contains' statement with the allergens that left the recipe taken out and the new
+        ones added, in the statement's own wording and case. None if it cannot be rewritten safely (a
+        listed item maps to several allergens, or nothing would be left)."""
+        m = re.match(r"(?is)(.*?\bcontains\b\s*:?\s*)(.*?)(\s*[.;]?\s*)((?:\bmay\s+contain\b.*)?)$", text.strip())
+        if not m:
+            return None
+        lead, body, end, tail = m.groups()
+        items = [t.strip() for t in re.split(r",|\s+(?:and|&)\s+", body) if t.strip()]
+        kept = []
+        for t in items:
+            al = allergens_in(t)
+            if al and al <= set(lost):
+                continue
+            if al & set(lost):
+                return None
+            kept.append(t)
+        upper = body.isupper()
+        kept += [a.upper() if upper else a for a in add if not any(a in allergens_in(k) for k in kept)]
+        if not kept:
+            return None
+        out = lead + ", ".join(kept) + (end.strip() or "")
+        return out + (" " + tail.strip() if tail.strip() else "")
+
+    def d_allergen_statement(self) -> None:
+        """A 'Contains' statement must follow the major allergens actually present after the change."""
+        v = self.c.vals
+        al = next((e for e in self.role_els("allergen") if re.search(r"\bcontains\b", e.text, re.I)), None)
+        toks = v.get("ing_tokens") or []
+        if not al or not toks:
+            return
+        stmt = re.split(r"\bmay\s+contain\b", al.text, flags=re.I)[0]
+        declared = allergens_in(stmt)
+        gone = {t for t, _ in self._gone_ingredients()}
+        after = [t for t in toks if t not in gone] + [o.new_name for o in v.get("eff_ops") or []
+                                                      if o.op in ("add", "replace") and o.new_name and o.status == "ok"]
+        present = set().union(*(allergens_in(t) for t in after)) if after else set()
+        lost = sorted(a for a in declared if a not in present and any(a in allergens_in(t) for t in gone))
+        new_al = sorted(a for a in present if a not in declared)
+        if not lost and not new_al:
+            return
+        rects, loc = self.el_rects(al)
+        parts, evid = [], [self.ev_find(_norm(al.text)[:40], rects, loc), f"declared today: {_join(sorted(declared)) or 'none'}"]
+        for a in lost:
+            src = [_base_name(t) for t in gone if a in allergens_in(t)]
+            parts.append(f"'{a}' came from {_join(src)}, which is removed; drop it only if QA confirms no other "
+                         f"{a.lower()} source")
+            evid.append(f"{a}: source {_join(src)} leaves the recipe; no remaining ingredient carries it")
+        for a in new_al:
+            src = [x for x in after if a in allergens_in(x)]
+            parts.append(f"add '{a}' (from {_join(src)})")
+            evid.append(f"{a}: brought by {_join(src)}")
+        computed = self.rewrite_allergen_statement(_norm(al.text), lost, new_al)
+        if computed:
+            evid.append(f"computed from the printed list after the change: {_join(sorted(present)) or 'no major allergen'}")
+        if computed and not lost:
+            # adding a declared allergen is always required: a rule-verified consequence, ready
+            new, status = computed, "proposed"
+        elif computed:
+            # dropping a declared allergen is computed from the printed list, but under-declaring is a recall
+            # risk the artwork cannot rule out (flavourings, shared lines): QA signs it off before it is final
+            new, status = computed, "needs_input"
+            evid.append("QA sign-off needed before an allergen is removed: " + "; ".join(parts))
+        else:
+            new, status = "TBC — " + "; ".join(parts), "needs_input"
+        reason = ("The allergen statement must list every major food allergen the recipe contains (FALCPA). The "
+                  "ingredient change alters which allergens are present" +
+                  ("; QA confirms no other source before one is removed (cross-contact on the line can still "
+                   "require a precautionary note)." if lost else "."))
+        self.add_row("D14", "Allergen statement", _norm(al.text), new, loc, rects, reason,
+                     "FD&C Act §403(w) (FALCPA major food allergens)", "rule", "derived", 0.8, [], evid, [al.id],
+                     status=status)
+
+    def d_nutrient_claims(self) -> None:
+        """'10g Protein', 'High fibre', 'Low fat' … are tied to the per-serving values, which change."""
+        pat = re.compile(r"\b\d+(?:\.\d+)?\s*g\s+(?:of\s+)?(?:protein|fib(?:re|er)|sugars?|fat)\b|"
+                         r"\b(?:high|good source of|excellent source of|rich in|low|reduced|zero)\s+"
+                         r"(?:in\s+)?(?:protein|fib(?:re|er)|sugars?|fat|sodium|calorie)s?\b", re.I)
+        taken = self._row_eids()
+        why = ("the recipe changes" if self.c.vals.get("eff_ops") else
+               "the pack is one serving, so the amount per serving changes with the net weight")
+        for el in self.art.elements:
+            if (not el.visible or el.kind != "text" or el.id in taken or
+                    el.role in ("nutrition_facts", "ingredients", "allergen")):
+                continue
+            m = pat.search(el.text)
+            if not m:
+                continue
+            rects, loc = self.el_rects(el, m.group(0))
+            new = (f"TBC — re-verify '{m.group(0)}' against the recalculated Nutrition Facts; keep it only if the "
+                   f"new per-serving value supports it")
+            reason = (f"'{m.group(0)}' is a nutrient content claim based on the amount per serving; {why}, so the "
+                      f"claim must be re-checked against the new values before print.")
+            evid = [self.ev_find(m.group(0), rects, loc), f"nutrient claim on {el.panel}: '{_norm(el.text)}'"]
+            self.add_row("D15", "Nutrient content claim", _norm(el.text), new, loc, rects, reason,
+                         "21 CFR 101.13; 101.54", "rule", "derived", 0.75, ["Q_NUTRITION"], evid, [el.id],
+                         primary_q="Q_NUTRITION")
+            taken.add(el.id)
 
     # D11 + related documents ------------------------------------------------------------------
     def d_related_docs(self) -> None:
@@ -2077,6 +2671,31 @@ def _row_by_key(rows: list[BriefRow], key: str) -> BriefRow | None:
     return next((r for r in rows if r.key == key), None)
 
 
+# ingredient words -> the major allergen (FALCPA, 21 USC 343(qq)) they bring; checked word-by-word
+_ALLERGEN_SOURCES = [
+    ("Milk", r"\b(milk|whey|casein(ate)?|lactose|cream|cheese|yog(h)?urt|ghee|buttermilk|butter)\b",
+     r"\b(cocoa|peanut|nut|almond|shea|cashew|apple|seed)\s+butter\b|\bcoconut (milk|cream)\b|\bcream of tartar\b"),
+    ("Egg", r"\beggs?\b|\balbumin\b", None),
+    ("Soy", r"\bsoy(a|bean)?s?\b", None),
+    ("Wheat", r"\bwheat\b|\bspelt\b|\bsemolina\b", r"\bbuckwheat\b"),
+    ("Peanuts", r"\bpeanuts?\b", None),
+    ("Sesame", r"\bsesame\b|\btahini\b", None),
+    ("Tree nuts", r"\b(almonds?|pecans?|walnuts?|cashews?|pistachios?|hazelnuts?|macadamias?|brazil nuts?)\b", None),
+    ("Fish", r"\b(fish|anchov(y|ies)|tuna|salmon|cod)\b", None),
+    ("Shellfish", r"\b(shrimp|crab|lobster|prawns?|crustacean)\b", None),
+]
+
+
+def allergens_in(text: str) -> set[str]:
+    low = (text or "").lower()
+    out = set()
+    for name, pat, excl in _ALLERGEN_SOURCES:
+        t = re.sub(excl, " ", low) if excl else low
+        if re.search(pat, t):
+            out.add(name)
+    return out
+
+
 TREE_NUT_WORDS = ("almond", "pecan", "walnut", "cashew", "pistachio", "hazelnut", "brazil", "macadamia",
                   "pine nut", "tree nut")
 
@@ -2099,7 +2718,8 @@ def build_findings(an: _Analyzer) -> tuple[list[Finding], list[Finding]]:
 
     # C: barcode vs print readiness (explicit "leave empty" or derived "new GTIN needed")
     bc = next((r for r in c.rows if r.element.startswith("Barcode") and
-               (r.status == "hold" or "HOLD" in r.new_value)), None)
+               (r.status == "hold" or "HOLD" in r.new_value or
+                (v.get("barcode_kept") and r.status == "needs_input"))), None)
     if bc is not None:
         explicit = bc.category == "explicit"
         fx = rules["findings"]["barcode_blank" if explicit else "barcode_new_gtin"]
@@ -2321,9 +2941,11 @@ def build_findings(an: _Analyzer) -> tuple[list[Finding], list[Finding]]:
                           f"vs printed {num(cal['amt'], 0)}"], citation=fx["citation"]))
     # "May contain X" where X is a US major allergen that is an actual ingredient
     al = (an.role_els("allergen") or [None])[0]
-    if al and toks:
-        body = re.sub(r"^.*?:\s*", "", al.text)
-        items = [i.strip(" .") for i in re.split(r"May Contain", body, flags=re.I) if i.strip(" .")]
+    if al and toks and re.search(r"\bmay\s+contain\b", al.text, re.I):
+        # only the precautionary part ("May contain …"): a "Contains:" statement lists real ingredients
+        segs = re.split(r"\bmay\s+contain\b", al.text, flags=re.I)[1:]
+        items = [re.split(r"(?<=\.)\s|\bcontains\b", i, flags=re.I)[0].strip(" .:") for i in segs]
+        items = [i for i in items if i]
         flat: list[str] = []
         for it in items:
             flat += [p.strip(" .") for p in re.split(r"\s+or\s+|,", it, flags=re.I) if p.strip(" .")]
@@ -2378,6 +3000,54 @@ def build_findings(an: _Analyzer) -> tuple[list[Finding], list[Finding]]:
             evidence=[f"net_quantity element(s) on: {panels} ({', '.join(n.id for n in nets)})",
                       f"PDP '{pdp.name}' = {area:.1f} sq in → min height {label} = {min_pt:.1f} pt of 'o' height",
                       f"no net_quantity element on '{pdp.name}'"], citation=fx["citation"]))
+    # keep-constraints from the email: a row that edits a kept element is a conflict; a keep that
+    # names nothing on the artwork is reported (never silently dropped, never a question)
+    bc_conflict = any(f.question_id == "Q_BARCODE" for f in conflicts)
+    for k, ids in c.keeps:
+        what = k.target or k.element
+        if not ids:
+            noticed.append(Finding(
+                id=nid(), kind="noticed", title=f"Keep instruction not matched on the artwork: '{what}'",
+                detail=f"The email asks to keep '{what}' as it is, but no matching element was found on the "
+                       f"artwork. Nothing in this brief changes it; check the name with the requester.",
+                evidence=[f"email: \"{_norm(k.source_quote)}\"", "no element text or role matched"],
+                citation=None))
+            continue
+        touching = [r for r in c.rows if set(r.element_ids) & set(ids) and r.status != "rejected"]
+        if not touching or (bc_conflict and all(r.element.startswith("Barcode") for r in touching)):
+            continue
+        rows_txt = ", ".join(f"{r.id} ({r.element})" for r in touching)
+        qid = f"Q_KEEP_CONFLICT_{len(conflicts) + 1}"
+        an.ask(qid, "", tmpl="Q_KEEP_CONFLICT", keep_what=f"'{what}'", keep_rows=rows_txt)
+        a, idx = an.ans(qid)
+        for r in touching:
+            r.question_ids = list(dict.fromkeys(r.question_ids + [qid]))
+            if not a:
+                # neither side wins silently: the change waits for the decision
+                if r.status in ("proposed", "edited", "accepted"):
+                    r.status = "needs_input"
+                r.evidence.append(f"conflicts with the email's keep instruction: \"{_norm(k.source_quote)}\"")
+            elif idx == 0:
+                r.status = "rejected"
+                r.evidence.append(f"dropped: the email's keep instruction wins ({qid})")
+            else:
+                r.compliance_risk = r.compliance_risk or f"Overrides the email: \"{_norm(k.source_quote)}\""
+        conflicts.append(Finding(
+            id=cid(), kind="conflict", title=f"The email asks to keep '{what}', but the brief changes it",
+            detail=f"\"{_norm(k.source_quote)}\" conflicts with {rows_txt}. Decide which instruction wins before "
+                   f"the artwork goes to the designer.",
+            evidence=[f"kept element(s): {', '.join(ids)}", f"rows touching them: {rows_txt}"], citation=None,
+            question_id=qid))
+        for e in ids:
+            c.finding_elements.setdefault(e, conflicts[-1].id)
+    if v.get("serving_keep_conflict"):
+        conflicts.append(Finding(
+            id=cid(), kind="conflict", title="The email keeps the serving size, but the pack is a single serving",
+            detail=f"\"{v['serving_keep_conflict']}\" — a single-serving pack declares the whole pack as the serving "
+                   f"(21 CFR 101.9(b)(6)), so the serving would follow the new net weight. Row "
+                   f"{rid('D3')} waits for the decision.",
+            evidence=["Nutrition Facts: 1 serving per container", f"email: \"{v['serving_keep_conflict']}\""],
+            citation="21 CFR 101.9(b)(6)"))
     # parser warnings from the artwork model
     for w in art.warnings:
         fx = rules["noticed"]["artwork_warning"]
@@ -2395,6 +3065,7 @@ def build_keep(an: _Analyzer, conflicts: list[Finding], noticed: list[Finding]) 
     refs = {e for r in c.rows for e in r.element_ids}
     panels = {p.name: p.bbox for p in art.panels}
     groups: dict[tuple, dict] = {}
+    kept = an.kept_ids()
     for el in art.elements:
         if not el.visible or el.id in refs:
             continue
@@ -2429,7 +3100,12 @@ def build_keep(an: _Analyzer, conflicts: list[Finding], noticed: list[Finding]) 
             cur = _norm(el.text)
             reason = _GENERIC_REASON
         fid = c.finding_elements.get(el.id)
-        if fid:
+        kreq = kept.get(el.id)
+        if kreq is not None:
+            reason = f"Constraint from the email — keep exactly as it is: \"{_norm(kreq.source_quote)}\""
+            if el.kind != "logo":
+                name = name.replace("Text — ", f"{kreq.element.capitalize() or 'Element'} — ", 1)
+        elif fid:
             reason = (f"Referenced by finding {fid} (see Conflicts / Noticed) but not changed by this brief — "
                       f"leave as is unless a question answer says otherwise.")
         g = groups.setdefault(key, {"name": name, "cur": cur, "reason": reason, "panels": [], "ids": []})
@@ -2438,8 +3114,22 @@ def build_keep(an: _Analyzer, conflicts: list[Finding], noticed: list[Finding]) 
         g["ids"].append(el.id)
     items = [KeepItem(element=g["name"], current_value=g["cur"], location=", ".join(g["panels"]),
                       reason=g["reason"]) for g in groups.values()]
-    items.append(KeepItem(element="Dieline / carton structure", current_value="Existing carton dieline",
-                          location="Whole carton",
+    for fld, k in c.keep_fields.items():
+        if fld == "serving_size":
+            cur = c.vals.get("serving_current") or "Serving size (as printed)"
+            nf = an.nf_el()
+            items.append(KeepItem(element="Serving size (Nutrition Facts)", current_value=cur,
+                                  location=f"{nf.panel} — Nutrition Facts panel" if nf else "Nutrition Facts panel",
+                                  reason=f"Constraint from the email — keep exactly as it is: \"{_norm(k.source_quote)}\""))
+    for k, ids in c.keep_design:
+        what = k.target or k.element
+        items.append(KeepItem(element=f"Design: {what}", current_value=f"all {what} on the pack as printed",
+                              location="All panels",
+                              reason=f"Constraint from the email — keep exactly as it is: \"{_norm(k.source_quote)}\""))
+    items.sort(key=lambda it: not it.reason.startswith("Constraint from the email"))
+    pack = c.vals.get("pack", "carton")
+    items.append(KeepItem(element=f"Dieline / {pack} structure", current_value=f"Existing {pack} dieline",
+                          location=f"Whole {pack}",
                           reason="Unchanged unless the carton-capacity question (Q_CARTON) is answered 'new dieline'."
                           if "Q_CARTON" in c.questions else "Not touched by any change request."))
     return items
@@ -2594,10 +3284,65 @@ def verify_ai_impacts(an: _Analyzer, impacts: list[_Impact] | None, conflicts: l
 
 
 # ----------------------------------------------------------------------------- entry point
-_ROW_ORDER = ["D1b", "D1c", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12"]
+_ROW_ORDER = ["D1b", "D1c", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D13", "D14", "D15", "D9", "D10", "D11", "D12"]
 ORDER_Q = ["Q_DATE_SYRUP", "Q_CARTON", "Q_ORGANIC", "Q_SERVING", "Q_NAS", "Q_NUTRITION", "Q_FOP", "Q_NETQTY_PDP",
            "Q_VEGAN", "Q_BARCODE", "Q_SPEC_SOURCE"]
 MAX_AUTO_PASSES = 4
+
+
+def merge_duplicate_rows(rows: list[BriefRow]) -> list[BriefRow]:
+    """Two rows that make the same edit (same artwork element and spot, same new value) are one row:
+    the first is kept with the other's evidence, so a change asked twice or reached by two routes
+    is listed once."""
+    out: list[BriefRow] = []
+    seen: dict[tuple, BriefRow] = {}
+    for r in rows:
+        k = (tuple(sorted(r.element_ids)), tuple(sorted(tuple(round(v) for v in x) for x in r.rects)),
+             re.sub(r"\s+", " ", r.new_value.strip().lower()))
+        if r.element_ids and k in seen:
+            keep = seen[k]
+            keep.evidence.append(f"same edit also reached via {r.key} ({r.source_type}: {r.source[:80]})")
+            keep.question_ids = list(dict.fromkeys(keep.question_ids + r.question_ids))
+            continue
+        seen[k] = r
+        out.append(r)
+    return out
+
+
+def block_on_open_dependencies(rows: list[BriefRow]) -> None:
+    """A computed row cannot be ready while a row it is computed from is still open (needs input):
+    e.g. servings per container while the new net weight is unresolved. Repeats until stable."""
+    def base(k: str) -> str:
+        return k.split(".")[0]
+    def is_open_dep(d: str, r: BriefRow, open_keys: set[str]) -> bool:
+        # d itself is open, or another occurrence of d is (E1.2 = the net weight on a second panel); a
+        # row's own siblings (D2.1 vs D2.2, both computed from D2) are not its source
+        return d != r.key and (d in open_keys or any(
+            base(k) == d and k != r.key and base(r.key) != d for k in open_keys))
+    changed = True
+    while changed:
+        changed = False
+        open_keys = {r.key for r in rows if r.status == "needs_input"}
+        for r in rows:
+            if r.status not in ("proposed", "accepted") or not r.depends_on:
+                continue
+            waiting = [d for d in r.depends_on if is_open_dep(d, r, open_keys)]
+            if waiting:
+                ids = ", ".join(next((x.id for x in rows if base(x.key) == base(d)), d) for d in waiting)
+                r.status = "needs_input"
+                r.evidence.append(f"waits for {ids}: computed from a value that is still open")
+                changed = True
+
+
+def row_tier(r: BriefRow) -> str:
+    """confirmed: ready to apply (an email instruction or a rule-verified consequence);
+    needs_info: something genuinely missing (an open question, a TBC value or a press hold);
+    recommendation: optional advice, or an AI finding no rule backs (a person decides)."""
+    if r.status in ("needs_input", "hold"):
+        return "needs_info"
+    if r.optional or r.verification == "ai_only":
+        return "recommendation"
+    return "confirmed"
 
 
 def _row_rank(r: BriefRow) -> tuple[int, str]:
@@ -2690,9 +3435,12 @@ def analyze(pdf_path: str | Path, email_text: str, spec_path: str | Path | None 
     ai_rows: list[BriefRow] = []
     impacts = ai_propose_impacts(an) if use_llm else None
     ai_rows, ai_stats = verify_ai_impacts(an, impacts, conflicts)
-    rows = rows + ai_rows
+    rows = merge_duplicate_rows(rows + ai_rows)
     for i, r in enumerate(rows, 1):
         r.id = f"R{i}"
+    block_on_open_dependencies(rows)
+    for r in rows:
+        r.tier = row_tier(r)
     ctx.rows = rows
 
     questions = list(ctx.questions.values())

@@ -1,0 +1,80 @@
+{
+  "impacts": [
+    {
+      "title": "Allergen statement: Remove Milk from allergen declaration",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Change the allergen statement from 'Contains: Peanuts, Milk.' to 'Contains: Peanuts.'",
+      "why": "Replacing whey protein isolate with pea protein eliminates the dairy ingredient, meaning milk should no longer be declared.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts: Update serving size gram weight",
+      "element_ids": [
+        "el_010"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Change the declared serving size from '1 bar (50 g)' to '1 bar (45 g)'.",
+      "why": "The serving size gram weight in the Nutrition Facts panel must match the new net weight of the single-serve bar.",
+      "confidence": 1.0
+    },
+    {
+      "title": "Nutrition Facts: Recalculate nutrient values and calories",
+      "element_ids": [
+        "el_010"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate calories, fat, sodium, carbohydrate, sugar, and protein amounts based on the 45 g serving size and revised recipe.",
+      "why": "Reducing product weight by 10% and switching the protein source will alter all nutrient quantities per serving.",
+      "confidence": 0.98
+    },
+    {
+      "title": "PDP protein claim: Verify or update '10g Protein' claim",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Verify the analytical protein content of the 45 g bar and revise the '10g Protein' claim if the new recipe no longer yields 10 grams per bar.",
+      "why": "A 10% reduction in bar mass combined with a change in protein isolate may lower the finished bar's protein content below 10 grams.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition Facts: Calculate PDCAAS and add % Daily Value for protein",
+      "element_ids": [
+        "el_010"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Determine the PDCAAS value for the pea protein formulation and include the required % Daily Value for protein in the Nutrition Facts panel.",
+      "why": "FDA regulations mandate that any package making a protein claim must declare the % Daily Value for protein calculated using the protein digestibility-corrected amino acid score.",
+      "confidence": 0.92
+    },
+    {
+      "title": "Barcode: Replace UPC/GTIN",
+      "element_ids": [
+        "el_014"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Generate and apply a new UPC barcode symbol and human-readable number on the side panel.",
+      "why": "GS1 standards mandate a new GTIN whenever a product undergoes a net weight reduction or a major formulation change.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Carton dimensions: Review packaging dieline and fill volume",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Assess the physical carton size and inner flow-wrap dimensions against the smaller 45 g bar to adjust the dieline if needed.",
+      "why": "Reducing the bar weight may create excess empty space, requiring dieline adjustments to avoid misleading non-functional slack fill.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Product specification: Update master formula and content sheets",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the technical data sheet, bill of materials, finished product specification, and batch records to reflect 45 g and pea protein.",
+      "why": "Quality assurance and manufacturing documentation must align with the approved packaging copy and physical product specifications.",
+      "confidence": 0.95
+    }
+  ]
+}

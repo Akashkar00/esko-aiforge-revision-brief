@@ -74,9 +74,13 @@ def case_a(b: Brief) -> list[tuple[str, bool, str]]:
         ("coconut sugar is a removal row (not a replacement) and gone from the new list",
          bool(coco and coco.new_value.startswith("Remove") and full and "Coconut Sugar" not in full),
          (coco.new_value if coco else "no row")[:100]),
-        ("net content change => derived barcode/GTIN row HOLD with Q_BARCODE even though the email says keep it",
-         bool(gtin and gtin.category == "derived" and gtin.status == "hold" and "GTIN" in gtin.new_value
-              and "Q_BARCODE" in gtin.question_ids), gtin.new_value[:80] if gtin else "no barcode row"),
+        # the email says keep the barcode, the GS1 rule needs a new GTIN: the rule must not silently win
+        # (it used to be auto-HOLD); the row waits for an essential decision and is never 'ready'
+        ("net content change vs 'keep the barcode' => derived GTIN row waits on Q_BARCODE (no silent HOLD)",
+         bool(gtin and gtin.category == "derived" and gtin.status == "needs_input" and "GTIN" in gtin.new_value
+              and "Q_BARCODE" in gtin.question_ids
+              and any(q.id == "Q_BARCODE" and q.essential and not q.answer for q in b.questions)),
+         gtin.new_value[:80] if gtin else "no barcode row"),
         ("conflict raised about keeping the barcode (with question)",
          any("keep the barcode" in (f.title + f.detail) and f.question_id == "Q_BARCODE" for f in b.conflicts), ""),
         ("no 'new sugar' logic for a removal (D5 does not claim an added sugar)",

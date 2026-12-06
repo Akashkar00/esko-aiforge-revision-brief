@@ -162,10 +162,13 @@ def test_pdf_without_design_layer_falls_back(tmp_path, layer):
     m = parse_artwork(_synthetic_pdf(tmp_path, layer))
     assert any("Net Wt. 12 oz" in e.text for e in m.elements), m.elements
     assert any(e.role == "net_quantity" for e in m.elements)
-    assert any("DESIGN" in w for w in m.warnings)
-    # no 'Artwork panel' layer -> one whole-page panel, with a warning
-    assert [p.name for p in m.panels] == ["Page"]
-    assert any("whole page" in w for w in m.warnings)
+    # the DESIGN-layer warning only makes sense for a PDF that has layers at all
+    assert any("DESIGN" in w for w in m.warnings) == bool(layer)
+    # no 'Artwork panel' layer and no panel shapes -> the page is one label; it carries the net
+    # quantity, so it is the PDP (with a warning to verify)
+    assert [p.name for p in m.panels] == ["Label (single panel)"]
+    assert m.panels[0].is_pdp
+    assert any("one label" in w for w in m.warnings)
     assert find_text(m, "Honey (5%)")
     assert find_text(m, "Honey (6%)") == []
 

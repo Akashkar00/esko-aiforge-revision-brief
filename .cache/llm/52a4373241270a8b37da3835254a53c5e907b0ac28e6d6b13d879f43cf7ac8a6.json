@@ -1,0 +1,77 @@
+{
+  "changes": [
+    {
+      "element": "Pack size",
+      "action": "replace",
+      "current_value_hint": "400 g",
+      "new_value": "500 g",
+      "source_quote": "Increase the pack size from 400 g to 500 g.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: oil",
+      "action": "replace",
+      "current_value_hint": null,
+      "new_value": "sunflower oil",
+      "source_quote": "use sunflower oil only",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: coconut oil",
+      "action": "remove",
+      "current_value_hint": "coconut oil",
+      "new_value": null,
+      "source_quote": "remove coconut oil",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: sweetener",
+      "action": "replace",
+      "current_value_hint": "honey",
+      "new_value": "date syrup",
+      "source_quote": "Replace the honey with date syrup.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Marketing copy",
+      "action": "replace",
+      "current_value_hint": "Crunch into a better morning",
+      "new_value": "Golden mornings start with a crunch",
+      "source_quote": "Remove the line \"Crunch into a better morning\" and use the new copy: \"Golden mornings start with a crunch\".",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Barcode",
+      "action": "hold",
+      "current_value_hint": null,
+      "new_value": null,
+      "source_quote": "leave the barcode area empty for now",
+      "confidence": 1.0,
+      "notes": "Barcode value is expected from the GS1 team next week."
+    },
+    {
+      "element": "Brand logo",
+      "action": "keep",
+      "current_value_hint": "GOLDEN GRAIN",
+      "new_value": null,
+      "source_quote": "keep the GOLDEN GRAIN logo",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Tagline",
+      "action": "keep",
+      "current_value_hint": "WHOLESOME MORNINGS",
+      "new_value": null,
+      "source_quote": "\"WHOLESOME MORNINGS\" tagline exactly as they are",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

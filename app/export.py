@@ -7,6 +7,7 @@ so every function also works with decisions={}.
 from __future__ import annotations
 
 import hashlib
+import re
 import io
 import json
 from datetime import datetime, timezone
@@ -36,6 +37,14 @@ def answer_text(q) -> str:
     if not q.answer:
         return "(open)"
     return (f"{q.answer} (auto-resolved: {q.auto_reason})" if q.answered_by == "auto" else q.answer)
+
+# what kind of row it is: ready instruction, genuinely missing information, or optional advice
+TIER_LABEL = {"confirmed": "Confirmed", "needs_info": "Needs information", "recommendation": "Optional recommendation"}
+
+
+def tier_text(row: BriefRow) -> str:
+    return TIER_LABEL.get(getattr(row, "tier", None) or "", "")
+
 
 BRIEF_COLUMNS = ["#", "Element", "Current value on artwork", "New value", "Location on artwork",
                  "Reason for change", "Source"]
@@ -159,12 +168,19 @@ def included_rows(brief: Brief, decisions: dict | None) -> list[tuple[BriefRow, 
     return out
 
 
+_PLACEHOLDER_RE = re.compile(r"\bTBC\b|__|\[EMPTY PLACEHOLDER", re.I)
+
+
 def is_open(row: BriefRow, decisions: dict | None) -> bool:
-    """Not final: decided Hold / Needs input, or accepted but the value is still a TBC placeholder."""
+    """Not final: decided Hold / Needs input; or accepted while the value still holds a placeholder
+    anywhere (TBC, '__', an empty barcode); or accepted as is while the engine still waits for an
+    input it is computed from (only an edit with a final value settles such a row)."""
     dec, nv = resolve(row, decisions)
     if dec in OPEN_DECISIONS:
         return True
-    return dec in ("Accept", "Edit") and nv.strip().upper().startswith("TBC")
+    if dec in ("Accept", "Edit") and _PLACEHOLDER_RE.search(nv):
+        return True
+    return dec == "Accept" and row.status == "needs_input"
 
 
 def open_rows(brief: Brief, decisions: dict | None) -> list[BriefRow]:
@@ -198,6 +214,9 @@ def brief_counts(brief: Brief, decisions: dict | None) -> dict[str, int]:
         "rule_only": sum(1 for r, _ in res if r.verification == "rule_only"),
         "ai_only": sum(1 for r, _ in res if r.verification == "ai_only"),
         "legal": sum(1 for r, _ in res if r.category == "derived" and "CFR" in (r.citation or r.source)),
+        "tier_confirmed": sum(1 for r, d in res if d != "Reject" and r.tier == "confirmed"),
+        "tier_needs_info": sum(1 for r, d in res if d != "Reject" and r.tier == "needs_info"),
+        "tier_recommendation": sum(1 for r, d in res if d != "Reject" and r.tier == "recommendation"),
     }
 
 
@@ -287,12 +306,12 @@ def brief_to_xlsx(brief: Brief, decisions: dict | None = None) -> bytes:
 
     inc = included_rows(brief, decisions)
     risk = any(getattr(r, "compliance_risk", None) for r, _, _ in inc)
-    sheet("Revision brief", BRIEF_COLUMNS + ["Status", "Confidence", "Found by", "In short"]
+    sheet("Revision brief", BRIEF_COLUMNS + ["Status", "Confidence", "Found by", "In short", "Type"]
           + (["Compliance risk"] if risk else []),
           [[r.id, r.element, r.current_value, nv, r.location, r.reason, source_text(r),
-            status_text(r, decisions), round(r.confidence, 2), found_by(r), r.plain_reason]
+            status_text(r, decisions), round(r.confidence, 2), found_by(r), r.plain_reason, tier_text(r)]
            + ([getattr(r, "compliance_risk", None) or ""] if risk else []) for r, dec, nv in inc],
-          [6, 28, 34, 44, 28, 60, 44, 18, 11, 22, 50] + ([40] if risk else []), status_col=7)
+          [6, 28, 34, 44, 28, 60, 44, 18, 11, 22, 50, 22] + ([40] if risk else []), status_col=7)
 
     sheet("Questions & answers", ["ID", "Question", "Why we ask", "Options", "Answer", "Answered by", "Affects"],
           [[q.id, q.text, q.why, "\n".join(f"- {opt_text(o)}" for o in q.options),
@@ -444,7 +463,7 @@ def brief_to_pdf(brief: Brief, decisions: dict | None = None) -> bytes:
         if risk:
             reason += f"\nCOMPLIANCE RISK: {risk}"
         data.append([P(r.id), P(r.element), P(r.current_value), P(nv), P(r.location), P(reason),
-                     P(source_text(r)), P(f"{status_text(r, decisions)}\nconf {r.confidence:.0%}")])
+                     P(source_text(r)), P(f"{status_text(r, decisions)}\n{tier_text(r)}\nconf {r.confidence:.0%}")])
         if dec == "Hold":
             style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#F1E8FB")))
         elif dec == "Needs input":

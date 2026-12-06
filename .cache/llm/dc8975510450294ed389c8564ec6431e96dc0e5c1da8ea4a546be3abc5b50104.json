@@ -1,0 +1,60 @@
+{
+  "impacts": [
+    {
+      "title": "Front panel claim: 'Made with real honey'",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the claim 'Made with real honey' or replace it with a truthful alternative such as 'Sweetened with date syrup'.",
+      "why": "Honey has been replaced with date syrup in the recipe, making this front-of-pack claim false and misleading under FDA regulations.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Net quantity: Customary ounce declaration",
+      "element_ids": [
+        "el_006"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the US customary ounce declaration from '14.11 OZ' to '17.63 OZ' (or '17.6 OZ') to reflect the new 500 g net weight.",
+      "why": "Increasing the metric net weight to 500 g makes the printed 14.11 oz statement mathematically contradictory and non-compliant.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts: Servings per container",
+      "element_ids": [
+        "el_013"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Change '8 servings per container' to '10 servings per container' (or 'About 10 servings per container').",
+      "why": "At a 50 g serving size, increasing the net package weight from 400 g to 500 g increases the total yield from 8 to 10 servings.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Nutrition Facts: Nutrient values and Daily Values",
+      "element_ids": [
+        "el_013"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the quantitative amounts and percent Daily Values for calories, total fat, saturated fat, carbohydrates, and added sugars.",
+      "why": "Removing coconut oil and substituting honey with date syrup fundamentally changes the nutritional and sugar profile of the granola.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Physical carton: Dieline dimensions and carton volume",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Review structural pack capacity and increase carton dieline dimensions to accommodate 25% more product volume.",
+      "why": "A 25% increase in net weight from 400 g to 500 g typically requires a larger physical box volume.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Master data: GTIN and product specification update",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Assign a new GTIN/UPC and update the finished product specification, BOM, and retailer sell sheets with the new weight and formulation.",
+      "why": "A 25% net weight increase combined with recipe reformulation requires a new UPC under GS1 standards and updated technical specifications.",
+      "confidence": 0.92
+    }
+  ]
+}

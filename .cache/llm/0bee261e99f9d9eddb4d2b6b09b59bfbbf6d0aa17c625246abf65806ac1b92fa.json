@@ -1,0 +1,58 @@
+{
+  "impacts": [
+    {
+      "title": "Front panel claim: 'Made with real honey'",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the claim 'Made with real honey' from the front panel.",
+      "why": "The claim is false and misbrands the product under FDA regulations because honey has been replaced with date syrup.",
+      "confidence": 1.0
+    },
+    {
+      "title": "Servings per container: Count update",
+      "element_ids": [
+        "el_012"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the servings per container line in the Nutrition Facts panel from '8 servings per container' to '10 servings per container' (or 'About 10 servings per container').",
+      "why": "Increasing the total net weight from 400 g to 500 g at an unchanged 50 g serving size yields 10 servings instead of 8.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts panel: Nutrient values recalculation",
+      "element_ids": [
+        "el_012"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the nutritional values (including total fat, saturated fat, calories, total sugars, and added sugars) according to the new recipe analysis.",
+      "why": "Eliminating coconut oil and swapping honey for date syrup alters the nutritional composition per serving.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Carton dieline: Package volume and structural sizing",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Review package volume capacity and resize the dieline dimensions to accommodate 500 g of product.",
+      "why": "A 25% increase in product weight generally requires a larger carton volume to prevent overfilling and structural failure.",
+      "confidence": 0.9
+    },
+    {
+      "title": "GTIN / UPC code: New barcode allocation",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Issue and register a new GTIN/UPC number in internal ERP and product master data for the 500 g pack.",
+      "why": "GS1 barcode rules mandate a new GTIN whenever a consumer package net content changes by more than 20%.",
+      "confidence": 0.92
+    },
+    {
+      "title": "Product specification: Formulation and net weight update",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the product specification sheet, bill of materials, and QA release records to reflect the 500 g pack size and updated ingredient formulation.",
+      "why": "Production and quality records must be aligned with packaging changes before manufacturing commences.",
+      "confidence": 0.95
+    }
+  ]
+}

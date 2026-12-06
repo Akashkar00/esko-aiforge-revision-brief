@@ -1,0 +1,95 @@
+{
+  "changes": [
+    {
+      "element": "Net quantity",
+      "action": "replace",
+      "current_value_hint": "300 g",
+      "new_value": "450 g",
+      "source_quote": "increasing our Sea Salt Oat Crackers pack from 300 g to 450 g",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: seeds",
+      "action": "replace",
+      "current_value_hint": "sesame seeds",
+      "new_value": "pumpkin seeds",
+      "source_quote": "replacing sesame seeds with pumpkin seeds in the recipe",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Serving size",
+      "action": "keep",
+      "current_value_hint": "serving size",
+      "new_value": null,
+      "source_quote": "The serving size will remain unchanged.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Marketing copy",
+      "action": "replace",
+      "current_value_hint": null,
+      "new_value": "Naturally baked, perfectly crunchy.",
+      "source_quote": "replace our current slogan with \"Naturally baked, perfectly crunchy.\"",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Barcode",
+      "action": "hold",
+      "current_value_hint": null,
+      "new_value": null,
+      "source_quote": "leave that space empty for now",
+      "confidence": 1.0,
+      "notes": "Supplier is preparing the new barcode."
+    },
+    {
+      "element": "Brand logo",
+      "action": "keep",
+      "current_value_hint": "brand logo",
+      "new_value": null,
+      "source_quote": "Keep the brand logo, product name, colours, illustrations and storage instructions unchanged.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Product name",
+      "action": "keep",
+      "current_value_hint": "product name",
+      "new_value": null,
+      "source_quote": "Keep the brand logo, product name, colours, illustrations and storage instructions unchanged.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Colours",
+      "action": "keep",
+      "current_value_hint": "colours",
+      "new_value": null,
+      "source_quote": "Keep the brand logo, product name, colours, illustrations and storage instructions unchanged.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Illustrations",
+      "action": "keep",
+      "current_value_hint": "illustrations",
+      "new_value": null,
+      "source_quote": "Keep the brand logo, product name, colours, illustrations and storage instructions unchanged.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Storage instructions",
+      "action": "keep",
+      "current_value_hint": "storage instructions",
+      "new_value": null,
+      "source_quote": "Keep the brand logo, product name, colours, illustrations and storage instructions unchanged.",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

@@ -1,0 +1,50 @@
+{
+  "changes": [
+    {
+      "element": "Net quantity",
+      "action": "replace",
+      "current_value_hint": "500 mL",
+      "new_value": "750 mL",
+      "source_quote": "the bottle size changes from 500 mL to 750 mL",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: sweetener",
+      "action": "replace",
+      "current_value_hint": "cane sugar",
+      "new_value": "stevia leaf extract",
+      "source_quote": "Swap the cane sugar for stevia leaf extract",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Logo",
+      "action": "keep",
+      "current_value_hint": "BRIGHTWATER",
+      "new_value": null,
+      "source_quote": "keep the BRIGHTWATER logo",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Marketing copy",
+      "action": "keep",
+      "current_value_hint": "Light, bright and bubbly",
+      "new_value": null,
+      "source_quote": "the \"Light, bright and bubbly\" line exactly as they are",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Barcode",
+      "action": "hold",
+      "current_value_hint": null,
+      "new_value": null,
+      "source_quote": "leave the barcode empty for now",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

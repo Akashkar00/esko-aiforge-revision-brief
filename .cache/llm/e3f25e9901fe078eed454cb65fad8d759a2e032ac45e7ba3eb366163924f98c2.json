@@ -1,0 +1,98 @@
+{
+  "impacts": [
+    {
+      "title": "Front panel claim: Sesame reference",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove or update 'Made with toasted sesame' to refer to pumpkin seeds.",
+      "why": "The claim is false and misleading because sesame seeds have been replaced in the recipe.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Allergen declaration: Sesame removal",
+      "element_ids": [
+        "el_011"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove 'SESAME' from the statement so it reads 'CONTAINS: WHEAT.'",
+      "why": "Sesame has been removed from the recipe and should no longer be declared as an intentional allergen.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Back panel story copy: Sesame reference",
+      "element_ids": [
+        "el_013"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Revise the story text to remove the mention of toasted sesame or substitute pumpkin seeds.",
+      "why": "Story copy referencing toasted sesame is no longer accurate for this reformulated product.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Side panel marketing copy: Sesame reference",
+      "element_ids": [
+        "el_019"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update 'Baked with toasted sesame for a savory crunch.' to remove sesame or mention pumpkin seeds.",
+      "why": "Marketing claims on the side panel must accurately reflect the ingredients used in the product.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Nutrition Facts: Servings per container",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update '10 servings per container' to '15 servings per container'.",
+      "why": "Increasing the total package weight from 300 g to 450 g while keeping a 30 g serving size yields 15 servings.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Nutrition Facts: Nutrient values recalculation",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the nutritional panel values to reflect the nutrient profile of pumpkin seeds instead of sesame seeds.",
+      "why": "Substituting sesame seeds with pumpkin seeds alters the fat, protein, and micronutrient composition per serving.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Side panel callout: Servings count",
+      "element_ids": [
+        "el_020"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update '10 SERVINGS PER PACK' to '15 SERVINGS PER PACK'.",
+      "why": "The pack now contains 15 servings following the net weight increase to 450 g.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Physical carton: Dieline and box dimensions",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Resize the carton dieline and structural packaging dimensions to fit 450 g of product.",
+      "why": "A 50% increase in product weight requires a larger structural carton volume.",
+      "confidence": 0.96
+    },
+    {
+      "title": "Product specification: Formulation and BOM records",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update internal master product specifications, bill of materials, and recipe records to reflect the 450 g size and seed change.",
+      "why": "Internal QA and manufacturing documents must accurately describe the revised recipe and pack weight.",
+      "confidence": 0.95
+    },
+    {
+      "title": "GTIN allocation: New UPC assignment",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Allocate and register a new GTIN/UPC for the 450 g pack size.",
+      "why": "GS1 standards require a new barcode number when package weight changes by more than 20%.",
+      "confidence": 0.95
+    }
+  ]
+}

@@ -44,6 +44,13 @@ class BriefRow(BaseModel):
     # derived rows only: how the row was found (None for rows requested in the email)
     verification: Verification | None = None
     ai_note: str = ""  # what the AI said about this impact, when it found it
+    # confirmed = ready to apply (email instruction or rule-verified consequence);
+    # needs_info = genuine missing information (an open question or a hold);
+    # recommendation = optional good practice the designer may skip
+    tier: Literal["confirmed", "needs_info", "recommendation"] | None = None
+    optional: bool = False  # set by the builder: this row is advice, not a required change
+    # keys of the rows this row's value is computed from; an open one keeps this row open too
+    depends_on: list[str] = Field(default_factory=list)
 
 
 class Question(BaseModel):

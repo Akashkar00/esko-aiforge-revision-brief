@@ -1,0 +1,60 @@
+{
+  "impacts": [
+    {
+      "title": "Front panel claim: Made with real honey",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the 'Made with real honey' claim from the front display panel.",
+      "why": "Honey has been replaced with date syrup in the recipe, making this claim false and misleading under FDA regulations.",
+      "confidence": 1.0
+    },
+    {
+      "title": "Nutrition Facts: Servings per container",
+      "element_ids": [
+        "el_013"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update '8 servings per container' to '10 servings per container' (or 'About 10 servings per container').",
+      "why": "Increasing the net quantity from 400 g to 500 g while retaining a 50 g serving size increases the total servings from 8 to 10.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts: Nutrient values",
+      "element_ids": [
+        "el_013"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the quantitative nutrition values, including calories, fat breakdown, and sugars, using the revised recipe data.",
+      "why": "Replacing coconut oil with sunflower oil and honey with date syrup changes the nutritional composition of the granola.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Barcode: GTIN assignment",
+      "element_ids": [
+        "el_016"
+      ],
+      "scope": "documents",
+      "what_to_do": "Allocate and issue a new GTIN/UPC barcode number for the product.",
+      "why": "GS1 packaging standards mandate a new barcode because the product weight increased by 25 percent alongside recipe changes.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Carton dimensions and dieline",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Review fill volume testing and resize the packaging dieline if the existing carton cannot hold 500 g of product.",
+      "why": "A 25 percent increase in product weight may require an expanded box capacity to prevent overfilling.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Product specification and formula sheet",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update internal manufacturing specifications, bills of materials, and recipe records to reflect the 500 g net weight, sunflower oil, and date syrup.",
+      "why": "Technical and production documentation must remain aligned with the revised formula and pack size.",
+      "confidence": 0.95
+    }
+  ]
+}

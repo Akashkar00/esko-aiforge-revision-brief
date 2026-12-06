@@ -52,8 +52,8 @@ triggers:
       E1:
         element: "Net quantity"
         reason: >-
-          {change_phrase}. The new declaration is built per 21 CFR 101.7(j)(1): {lb_clause} {grams} g = {oz_exact} oz,
-          written {oz} oz, rounded down to 2 decimals (101.7(d) allows at most 2 decimals; rounding down avoids
+          {change_phrase}. The new declaration is built per {net_citation}: {lb_clause} {grams} {u} = {oz_exact} {oz_unit},
+          written {oz} {oz_unit}, rounded down to {round_note} (101.7(d) allows at most 2 decimals; rounding down avoids
           overstating the contents). Metric may stay alongside (101.7(p)). Wording to be confirmed by regulatory.
         citation: "{net_citation}"
         extra_citation: "21 CFR 101.7(d) (decimals max 2 places); 101.7(j)(3) ('Net Wt' term); 101.7(m)(1) example"
@@ -73,10 +73,10 @@ triggers:
         question: Q_NETQTY_PDP
         confidence: 0.75
       D10:
-        element: "Carton size / dieline capacity"
-        new: "TBC — confirm the existing carton holds {new_grams} g, otherwise a new dieline is required"
+        element: "{Pack} size / dieline capacity"
+        new: "TBC — confirm the existing {pack} holds {new_grams} {u}, otherwise a new dieline is required"
         reason: >-
-          Pack content grows by {pct_increase}% ({old_grams} -> {new_grams} g, x{ratio}); the existing carton
+          Pack content grows by {pct_increase}% ({old_grams} -> {new_grams} {u}, x{ratio}); the existing {pack}
           (dieline) may not hold it. A new dieline would re-flow every panel.
         citation: "Packaging engineering check (non-regulatory)"
         question: Q_CARTON
@@ -85,9 +85,8 @@ triggers:
         element: "Servings per container"
         new: "{servings_new}"
         reason: >-
-          Servings per container = net weight / serving size, rounded to the nearest whole number
-          ({new_grams}/{serving_g} = {servings_raw} -> {servings_85}; with the RACC of {racc} g -> {servings_60}).
-          Today: {servings_current}.
+          Servings per container = {net_word} / serving size, rounded to the nearest whole number
+          ({servings_calc}). The serving size itself is not changed by a pack-size change. Today: {servings_current}.
         citation: "21 CFR 101.9(b)(8)(i)"
         question: Q_SERVING
         confidence: 0.8
@@ -150,7 +149,7 @@ triggers:
         element: "Added sugars line"
         new: "TBC — Incl. __g Added Sugars __% (value from product team)"
         reason: >-
-          Added sugars include sugars from syrups and honey; {d5_lead}. {d5_current_clause}
+          Sugars from syrups and other sweeteners count as added sugars; {d5_lead}. {d5_current_clause}
         citation: "21 CFR 101.9(c)(6)(iii)"
         question: Q_NUTRITION
         confidence: 0.85
@@ -203,15 +202,20 @@ questions:
       why: "US law requires the net weight on the front panel, so this is not a business choice."
   Q_SERVING:
     text: "{serving_q_lead} Today it prints '{serving_current}'{serving_defect_paren}."
-    why: "Servings per container = net weight / serving size, rounded to a whole number (21 CFR 101.9(b)(8)(i)); RTE cereal at or above {racc_density} g/cup has RACC {racc} g, written '__ cup(s) (__ g)' (21 CFR 101.12 Table 2)."
+    why: "Servings per container = net weight / serving size, rounded to a whole number (21 CFR 101.9(b)(8)(i)). The serving size is set per eating occasion from the product category's RACC (21 CFR 101.12), not from the pack size, so a pack-size change alone does not change it."
     options:
       - text: "{serving_opt_current}"
         needs: serving_opt_current
-      - "{serving_opt_racc}"
+      - text: "{serving_opt_racc}"
+        needs: serving_opt_racc
     allow_free_text: true
     default:
-      option: 1
-      why: "US rules set {racc} g as the serving size for this type of cereal (RACC), so the brief uses it. Pick the current serving instead if the nutrition team prefers."
+      - option: 0
+        when: serving_keep_email
+        why: "The email says the serving size stays the same (\"{serving_keep_email}\"), so {serving_g} {u} is kept and only the number of servings changes."
+      - option: 0
+        when: serving_keep_ok
+        why: "The artwork prints the serving size with its unit ({serving_g} {u}) and the email does not change it; a different pack size changes the number of servings, not the serving."
   Q_NAS:
     text: "After this change the formula contains added sugars ({sugar_list}). Remove the {badge_text} badge ({badge_panel})?"
     why: "'No added sugar' is permitted only when no sugars or sugar-containing ingredients are added (21 CFR 101.60(c)(2))."
@@ -247,10 +251,10 @@ questions:
         when: organic_inherit_organic
         why: "The email calls them organic and the ingredients they replace ({inherit_names}) are labelled organic today, so they are listed as organic. Change this if they are not certified organic."
   Q_CARTON:
-    text: "Pack content grows {pct_increase} % ({old_grams} -> {new_grams} g). Does the existing carton hold it, or is there a new dieline?"
+    text: "Pack content grows {pct_increase} % ({old_grams} -> {new_grams} {u}). Does the existing {pack} hold it, or is there a new dieline?"
     why: "A new dieline re-flows every panel; the artwork cannot be re-briefed until this is known (packaging engineering check)."
     options:
-      - "Same carton — fill volume confirmed"
+      - "Same {pack} — fill volume confirmed"
       - "New dieline — artwork must be re-flowed"
     allow_free_text: true
   Q_NUTRITION:
@@ -289,15 +293,32 @@ questions:
       when: vegan_resolved
       why: "The only animal-derived ingredient ({animal_names}) leaves the recipe, so the vegan claim stays true."
   Q_BARCODE:
-    text: "{barcode_q_lead} Confirm it is HELD (not released to press)?"
+    text: "{barcode_q_lead} {barcode_q_ask}"
     why: "Any change to the declared net content requires a new GTIN (GS1 GTIN Management Standard, 'Declared Net Content'); a carton cannot go to press without a scannable symbol."
     options:
       - "Keep empty placeholder, HOLD for press [recommended]"
       - "GTIN received — I will provide the digits"
+      - text: "Keep the current barcode as the email says (NOT compliant: GS1 requires a new GTIN, needs sign-off)"
+        needs: barcode_kept
     allow_free_text: true
+    # no default when the email itself says to keep the barcode: the rule must not silently override
+    # the email, so that case stays an essential decision (surfaced as a conflict)
     default:
       option: 0
+      when: barcode_not_kept
       why: "A new net weight needs a new barcode number (GTIN). Until it arrives the barcode area stays empty and the file is held from press."
+  Q_COPY_TARGET:
+    text: "The email asks to replace the {copy_kind} with \"{copy_new}\" but does not quote the current one: {copy_why}. Which printed text should be replaced?"
+    why: "The brief only replaces copy it can locate; it will not guess between candidates."
+    options: []
+    allow_free_text: true
+  Q_KEEP_CONFLICT:
+    text: "The email asks to keep {keep_what} as it is, but {keep_rows} would change it. Which applies?"
+    why: "An explicit instruction in the email is never overridden silently; a rule that disagrees with it is shown as a conflict for you to decide."
+    options:
+      - "Keep it as the email says (drop the conflicting change)"
+      - "Apply the change (the email instruction is overridden)"
+    allow_free_text: true
   Q_SPEC_SOURCE:
     text: "The content sheet and the artwork disagree ({n_spec_mismatches} fields). Which is the source of truth?"
     why: "The brief cannot choose silently; copy that disagrees with the approved spec is a classic release defect (content-sheet vs artwork check)."
@@ -325,6 +346,9 @@ questions:
         needs: dup_old
       - "Cancel this ingredient change"
     allow_free_text: true
+    default:
+      option: 0
+      why: "'{dup_existing}' is already on the list, so replacing '{dup_old}' with it only removes '{dup_old}'; nothing new is printed. The order by weight is checked separately."
   Q_ING_UNCLEAR:
     text: "The request \"{quote}\" does not name a usable ingredient ('{bad_value}'). What exactly should the ingredient list say?"
     why: "The brief only edits the ingredient list with a plausible ingredient name; it will not guess."
@@ -429,9 +453,12 @@ plain:
   D7: "The UK-style nutrition icons show the old recipe's numbers and are not a US format."
   D8: "Ingredients are listed by weight, so the new ingredient's position and percentage must be set."
   D9: "The pack claims organic, so each new ingredient's organic status changes how it is listed."
-  D10: "{pct_increase} % more product may not fit the current carton."
+  D10: "{pct_increase} % more product may not fit the current {pack}."
   D11: "Internal records (content sheet, item codes) must match the new pack."
   D12: "The vegan / vegetarian claim must match the new recipe."
+  D13: "This text names an ingredient that is leaving the recipe, so it would no longer be true."
+  D14: "The allergens in the recipe change, so the allergen statement must be confirmed."
+  D15: "This nutrition claim is based on per-serving values that are about to change."
   S: "The content sheet and the artwork disagree on this field."
   AI: "Flagged by the AI; no rule backs it, so check it before accepting."
 
@@ -453,4 +480,7 @@ ai_match:
   D10: ["carton", "dieline", "box size", "capacity", "fill", "pack size", "packaging size", "structural"]
   D11: ["content sheet", "specification", "spec sheet", "sku", "item code", "label identifier", "bpn", "records", "master data", "product data"]
   D12: ["vegan", "vegetarian", "dietary"]
+  D13: ["claim", "made with", "names", "mentions", "no longer", "reword", "remove the claim", "slogan", "misleading"]
+  D14: ["allergen", "contains", "milk", "dairy", "allergy"]
+  D15: ["protein claim", "nutrient content claim", "nutrient claim", "grams of protein", "g protein", "fiber", "fibre", "high in", "source of"]
 

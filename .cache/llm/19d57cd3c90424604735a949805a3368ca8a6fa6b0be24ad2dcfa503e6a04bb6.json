@@ -1,0 +1,50 @@
+{
+  "changes": [
+    {
+      "element": "Bar weight",
+      "action": "replace",
+      "current_value_hint": "50 g",
+      "new_value": "45 g",
+      "source_quote": "Change the bar weight from 50 g to 45 g.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Ingredient: protein",
+      "action": "replace",
+      "current_value_hint": "whey protein isolate",
+      "new_value": "pea protein",
+      "source_quote": "Replace the whey protein isolate with pea protein.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Slogan",
+      "action": "replace",
+      "current_value_hint": "Fuel the trail ahead",
+      "new_value": "Trail-ready energy",
+      "source_quote": "Replace the slogan \"Fuel the trail ahead\" with \"Trail-ready energy\".",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "GLUTEN FREE badge",
+      "action": "keep",
+      "current_value_hint": "GLUTEN FREE badge",
+      "new_value": null,
+      "source_quote": "Keep the GLUTEN FREE badge exactly as it is.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Barcode",
+      "action": "keep",
+      "current_value_hint": "barcode",
+      "new_value": null,
+      "source_quote": "The barcode stays the same.",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

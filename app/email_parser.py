@@ -19,7 +19,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from app import llm
-from app.models_change import ChangeRequest, EmailExtraction
+from app.models_change import ChangeRequest, EmailExtraction, KeepRequest
 
 # ---------------------------------------------------------------- quote checks
 
@@ -190,7 +190,10 @@ Rules:
 date syrup are two changes even if in one sentence.
 - action is one of: replace, remove, add, hold, keep. If copy is removed and replaced with new \
 copy, that is ONE "replace" change. "keep" = the email explicitly says to leave something \
-unchanged ("keep the barcode as is", "do not change the oil"); it is recorded but is NOT a change.
+unchanged ("keep the barcode as is", "do not change the oil"); it is a constraint, NOT a change. \
+For keep, put what must stay in current_value_hint, exactly as the email names it (e.g. "GOLDEN \
+GRAIN" for "keep the GOLDEN GRAIN logo", "barcode" for "the barcode stays the same"), and one \
+keep item per thing kept.
 - Respect negation: never turn "do not change X" / "don't remove X" into a replace/remove.
 - element: a short label such as "Net quantity", "Ingredient: oil", "Ingredient: sweetener", \
 "Marketing copy", "Barcode".
@@ -203,7 +206,10 @@ new_value is only the value to print: drop qualifiers such as "only", "now", "in
 character for character. Never paraphrase.
 - Do NOT infer unrequested or knock-on changes (regulatory or derived consequences are \
 handled elsewhere). Only what the email asks for.
-- confidence is 0 to 1. Put anything ambiguous in unclear_points rather than guessing."""
+- confidence is 0 to 1. Put anything ambiguous in unclear_points rather than guessing, but \
+only ambiguity in the request itself: the current artwork is checked separately, so never add an \
+unclear point about what the pack prints today (e.g. whether an ingredient is already listed). \
+"use X only (remove Y)" is a clear instruction: X stays, Y is removed."""
 
 
 _QUALIFIER = re.compile(r"^(?:only|just|now)\s+|\s+(?:only|now|instead)$", re.I)
@@ -221,15 +227,16 @@ def _strip_qualifiers(element: str, value: str | None) -> str | None:
 
 def _llm_extract(email_text: str) -> EmailExtraction | None:
     res = llm.call_structured(_SYSTEM, f"EMAIL:\n\n{email_text}", _LLMExtraction,
-                              effort="medium", cache_key_extra="email_extract_v3")
+                              effort="medium", cache_key_extra="email_extract_v5")
     if res is None or not res.changes:
         return None
     changes: list[ChangeRequest] = []
+    keep: list[KeepRequest] = []
     unclear = list(res.unclear_points)
     for c in res.changes:
         if c.action == "keep":
-            unclear.append(f"Explicitly kept unchanged (no change): {c.element} - "
-                           f"\"{c.source_quote}\"" + (f" ({c.notes})" if c.notes else ""))
+            keep.append(KeepRequest(target=(c.current_value_hint or c.element).strip(),
+                                    element=c.element, source_quote=c.source_quote))
             continue
         if c.action not in _VALID_ACTIONS:  # defensive (e.g. stale cache): never coerce to replace
             unclear.append(f"Unrecognised action {c.action!r} for {c.element}: \"{c.source_quote}\"")
@@ -240,13 +247,18 @@ def _llm_extract(email_text: str) -> EmailExtraction | None:
             source_quote=c.source_quote,
             confidence=max(0.0, min(1.0, c.confidence)), notes=c.notes))
     verified, extra = verify_changes_ex(email_text, changes)
-    return EmailExtraction(changes=verified, unclear_points=unclear + extra, extractor="llm")
+    verified = [c.model_copy(update={"id": f"E{i}"}) for i, c in enumerate(dedupe_changes(verified), 1)]
+    return EmailExtraction(changes=verified, unclear_points=unclear + extra, extractor="llm", keep=keep)
 
 
 # ---------------------------------------------------------------- rules path
 
 # Paired quotes only: “…”, "…", ‘…’ (a bare ' is an apostrophe, not a quote mark).
 _QUOTED = r"(?:“([^”]+)”|\"([^\"]+)\"|‘([^’]+)’)"
+_COPY_NOUN = r"slogan|tagline|strapline|claim|line|copy|message|headline"
+# words after an ingredient that only say where it goes: "pumpkin seeds in the recipe"
+_CONTEXT_TAIL = re.compile(r"\s+(?:in|from|for|to|across)\s+(?:the|our|this|all)?\s*(?:recipe|formula(?:tion)?|"
+                           r"product|mix|blend|ingredients?(?:\s+list)?|range|pack|bars?|crackers?)\b.*$", re.I)
 _AMT = r"\d+(?:[.,]\d+)?\s?(?:kg|g|oz|lbs?|ml|l|cl|fl\.?\s?oz)\b"
 _SWEETENER_WORDS = {"honey", "sugar", "syrup", "sweetener", "stevia", "molasses", "agave"}
 _INGREDIENT_WORDS = _SWEETENER_WORDS | {
@@ -311,6 +323,68 @@ def _clause_start(text: str, pos: int) -> int:
 
 def _mask_quotes(text: str) -> str:
     return re.sub(_QUOTED, lambda m: " " * len(m.group(0)), text)
+
+
+_KEEP_SENT = re.compile(
+    r"\b(?:keep|retain|preserve|leave)\b[^.!?\n]*\b(?:as\s+(?:it\s+is|they\s+are|is)|unchanged|the\s+same|"
+    r"exactly|untouched)\b|\b(?:stays?|remains?)\s+(?:the\s+same|unchanged|as\s+(?:it\s+)?is)\b|"
+    r"\b(?:do\s+not|don'?t|must\s+not|should\s+not)\s+(?:change|touch|alter|modify)\b", re.I)
+_KEEP_NOUN = (r"brand\s+logo|logo|badge|tagline|slogan|strapline|claim|barcode|net\s+weight|net\s+quantity|"
+              r"serving\s+size|servings|weight|quantity|pack\s+size|ingredient\s+list|ingredients|"
+              r"nutrition\s+facts|nutrition\s+panel|allergen\s+(?:statement|information)|brand\s+name|brand|"
+              r"product\s+name|storage\s+instructions?|storage|colou?r\s+palette|colou?rs?|illustrations?|"
+              r"images?|photos?|photography|graphics?|artwork\s+style")
+
+
+def _change_key(c: ChangeRequest) -> tuple:
+    norm = lambda x: re.sub(r"[^a-z0-9%]+", " ", (x or "").lower()).strip()  # noqa: E731
+    kind = re.sub(r"^ingredient\s*:.*", "ingredient", c.element.lower().strip())
+    return (kind, c.action, norm(c.current_value_hint), norm(c.new_value))
+
+
+def dedupe_changes(changes: list[ChangeRequest]) -> list[ChangeRequest]:
+    """The same request stated twice (in the summary and again in a bullet, or by two rules) is one
+    change: keep the first, with the longer supporting quote."""
+    out: list[ChangeRequest] = []
+    seen: dict[tuple, int] = {}
+    for c in changes:
+        k = _change_key(c)
+        if k in seen:
+            i = seen[k]
+            if len(c.source_quote) > len(out[i].source_quote) and c.quote_verified >= out[i].quote_verified:
+                out[i] = out[i].model_copy(update={"source_quote": c.source_quote})
+            continue
+        seen[k] = len(out)
+        out.append(c)
+    return out
+
+
+def _rules_keep(email_text: str, masked: str, consumed: list[tuple[int, int]]) -> list[KeepRequest]:
+    """Every 'keep X as it is' sentence -> one KeepRequest per thing named (quoted text, or a name
+    followed by its kind such as 'the GOLDEN GRAIN logo', or just the kind: 'the barcode')."""
+    out: list[KeepRequest] = []
+    for sm in re.finditer(r"[^.!?\n]+[.!?]?", email_text):
+        sent, ms = sm.group(0), masked[sm.start():sm.end()]
+        if not _KEEP_SENT.search(ms) or re.search(r"\b(?:empty|blank)\b", ms, re.I):
+            continue
+        consumed.append((sm.start(), sm.end()))
+        quote = sent.strip(" -•*\t")
+        quoted_ends = []
+        for q in re.finditer(_QUOTED, sent):
+            after = re.match(rf"\s*({_KEEP_NOUN})\b", sent[q.end():], re.I)
+            out.append(KeepRequest(target=_quoted(q), element=after.group(1).lower() if after else "",
+                                   source_quote=quote))
+            quoted_ends.append(q.end())
+        for nm in re.finditer(rf"\b((?:[A-Z0-9][\w&'-]*\s+){{0,4}})(?i:({_KEEP_NOUN}))\b", ms):
+            if any(0 <= nm.start() - e <= 2 for e in quoted_ends) or not ms[nm.start():nm.end()].strip():
+                continue
+            name = nm.group(1).strip()
+            if name.lower() in ("the", "a", "our", "this"):
+                name = ""
+            name = re.sub(r"^(?:the|our|this)\s+", "", name, flags=re.I)
+            out.append(KeepRequest(target=name or nm.group(2).lower(), element=nm.group(2).lower(),
+                                   source_quote=quote))
+    return out
 
 
 def _rules_extract(email_text: str) -> EmailExtraction:
@@ -386,10 +460,29 @@ def _rules_extract(email_text: str) -> EmailExtraction:
             new_value=_cap(new), source_quote=m.group(0), confidence=0.75,
             notes="Current exact wording is not in the email; resolve from artwork.")
 
-    # 3. "replacing the X with Y"
-    for m in re.finditer(r"\breplac(?:e|ing)\s+the\s+([a-z][a-z ]{1,30}?)\s+with\s+([^.,;:!?\n]+)",
+    # 4c. replace [our current] slogan / tagline / claim with "B" (the current wording is on the artwork)
+    for m in re.finditer(rf"\b(?:replac(?:e|ing)|chang(?:e|ing)|swap(?:ping)?|updat(?:e|ing))\s+(?:the\s+|our\s+)?"
+                         rf"(?:(?:current|existing|old|present)\s+)?({_COPY_NOUN})\s+(?:with|to|for)\s+(?:the\s+)?"
+                         rf"(?:new\s+(?:copy|line|text|one)\s*:?\s*)?{_QUOTED}", email_text, re.I):
+        if any(a <= m.start() < b for a, b in consumed) or not take(m.start(), m.end()):
+            continue
+        noun = m.group(1).lower()
+        elem = ("Tagline" if re.search(r"tagline|slogan|strapline", noun) else
+                "Claim" if "claim" in noun else "Marketing copy")
+        add(m.start(), element=elem, action="replace", current_value_hint=None, new_value=_quoted(m, 2),
+            source_quote=m.group(0), confidence=0.8,
+            notes=f"The email names the {noun} but not its current wording: resolved from the artwork.")
+
+    # 3. "replac(e|ing) [the] X with Y" / "swap [out] [the] X for Y"
+    for m in re.finditer(r"\b(?:replac(?:e|ing)\s+(?:the\s+)?([a-z][a-z ]{1,30}?)\s+with|"
+                         r"swap(?:ping)?\s+(?:out\s+)?(?:the\s+)?([a-z][a-z ]{1,30}?)\s+(?:for|with))\s+([^.,;:!?\n]+)",
                          email_text, re.I):
-        thing, new = m.group(1).strip(), m.group(2).strip()
+        thing, new = (m.group(1) or m.group(2)).strip(), m.group(3).strip()
+        if thing.lower() in ("it", "this", "that", "them", "these", "those"):
+            continue
+        if re.search(rf"\b(?:{_COPY_NOUN})$", thing, re.I) or re.match(r"[\"“‘]", new):
+            continue  # replacing copy ("our current slogan with "…"") is rule 4c
+        new = _CONTEXT_TAIL.sub("", new).strip()
         if not take(m.start(), m.end()):
             continue
         add(m.start(), element=_ingredient_element(thing), action="replace",
@@ -399,7 +492,7 @@ def _rules_extract(email_text: str) -> EmailExtraction:
     # 3b. "drop / remove the X" (ingredient removal; "remove the line “…”" is rule 4)
     for m in re.finditer(
             r"\b(?:drop|remove|delete|take\s+out)\s+(?:the\s+)?([a-z][a-z ]{1,40}?)"
-            r"(?=\s+(?:from|and|as|since|because)\b|[.,;:!?\n]|$)", email_text, re.I):
+            r"(?=\s+(?:from|and|as|since|because)\b|[.,;:!?)\n]|$)", email_text, re.I):
         thing = m.group(1).strip()
         if not _wordset(thing) & _INGREDIENT_WORDS:
             continue
@@ -409,11 +502,35 @@ def _rules_extract(email_text: str) -> EmailExtraction:
             current_value_hint=thing.lower(), new_value=None, source_quote=m.group(0),
             confidence=0.75, notes="Ingredient removal; exact printed wording to be resolved from artwork.")
 
+    # 3c. "use X only" (an ingredient): X becomes the only one of its kind (e.g. the only oil)
+    for m in re.finditer(r"\buse\s+([a-z][a-z ]{1,30}?)\s+only\b", email_text, re.I):
+        thing = m.group(1).strip()
+        if not _wordset(thing) & _INGREDIENT_WORDS or not take(m.start(), m.end()):
+            continue
+        add(m.start(), element=_ingredient_element(thing), action="replace", current_value_hint=None,
+            new_value=thing, source_quote=m.group(0), confidence=0.75,
+            notes="'X only': X is the only ingredient of its kind; others of the kind are removed.")
+
+    # 4b. replace / change [the slogan] "A" with / to "B"
+    for m in re.finditer(rf"\b(?:replace|change|swap|update)\s+(?:the\s+)?((?:[a-z-]+\s+){{0,3}}?){_QUOTED}"
+                         rf"\s+(?:with|to|for)\s+(?:the\s+)?(?:new\s+(?:copy|line|text)\s*:?\s*)?{_QUOTED}",
+                         email_text, re.I):
+        if any(a <= m.start() < b for a, b in consumed) or not take(m.start(), m.end()):
+            continue
+        noun = m.group(1).strip().lower()
+        g = m.groups()
+        old = next(x for x in g[1:4] if x)
+        new = next(x for x in g[4:7] if x)
+        elem = ("Tagline" if re.search(r"tagline|slogan|strapline", noun) else
+                "Claim" if "claim" in noun else "Marketing copy")
+        add(m.start(), element=elem, action="replace", current_value_hint=old.strip(),
+            new_value=new.strip(), source_quote=m.group(0), confidence=0.85)
+
     # 4. remove the line "..." (+ optional replacement copy in the same / next sentence)
     for m in re.finditer(rf"\bremove\s+the\s+line\s+{_QUOTED}", email_text, re.I):
         old = _quoted(m)
-        rep = re.search(rf"\breplac(?:e|ing)\s+it\s+with\s+(?:new\s+copy\s+)?{_QUOTED}",
-                        email_text[m.end():], re.I)
+        rep = re.search(rf"\b(?:replac(?:e|ing)\s+it\s+with|use|with)\s+(?:the\s+)?(?:new\s+"
+                        rf"(?:copy|line|text|slogan|tagline)\s*:?\s*)?{_QUOTED}", email_text[m.end():], re.I)
         if rep:
             between = masked[m.end(): m.end() + rep.start()]
             if len(re.findall(r"[.!?](?:\s|$)", between)) > 1:  # farther than the next sentence
@@ -429,13 +546,8 @@ def _rules_extract(email_text: str) -> EmailExtraction:
             add(m.start(), element="Copy line", action="remove", current_value_hint=old,
                 new_value=None, source_quote=m.group(0), confidence=0.7)
 
-    # 5. "keep X as is / unchanged": explicit NO change (never a hold)
-    for m in re.finditer(r"\bkeep\s+(?:the\s+)?([a-z][a-z ]{1,30}?)\s+(?:as\s+is|unchanged|the\s+same|"
-                         r"as\s+it\s+is)", email_text, re.I):
-        take(m.start(), m.end())
-        if not _NEGATION.search(masked[_clause_start(email_text, m.start()):m.start()]):
-            unclear.append(f"Explicitly kept unchanged (no change): {m.group(1).strip()} - "
-                           f"\"{m.group(0)}\"")
+    # 5. "keep X as is / X stays the same / do not change X": constraints, not changes
+    keep = _rules_keep(email_text, masked, consumed)
 
     # 6. barcode hold
     for m in re.finditer(r"[^.!?\n]*\b(?:barcode|gs1|gtin|upc)\b[^.!?\n]*[.!?]?", email_text, re.I):
@@ -459,6 +571,8 @@ def _rules_extract(email_text: str) -> EmailExtraction:
         hi_m = re.search(r"[.!?](?:\s|$)|\n", masked[m.end():])
         hi = m.end() + hi_m.end() if hi_m else len(email_text)
         sent = " ".join(email_text[lo:hi].split())
+        if sent.endswith(":"):  # a lead-in to a list ("Here are the updates:"), not an instruction
+            continue
         if sent and sent not in flagged:
             flagged.add(sent)
             if _NEGATION.search(masked[_clause_start(email_text, m.start()):m.start()]):
@@ -468,11 +582,11 @@ def _rules_extract(email_text: str) -> EmailExtraction:
                            f"(manual review): \"{sent}\"")
 
     found.sort(key=lambda t: t[0])
-    changes = [c.model_copy(update={"id": f"E{i}"}) for i, (_, c) in enumerate(found, 1)]
+    changes = [c.model_copy(update={"id": f"E{i}"}) for i, c in enumerate(dedupe_changes([c for _, c in found]), 1)]
     if not changes:
         unclear.insert(0, "Rules fallback recognised no change; manual review required")
     verified, extra = verify_changes_ex(email_text, changes)
-    return EmailExtraction(changes=verified, unclear_points=unclear + extra, extractor="rules")
+    return EmailExtraction(changes=verified, unclear_points=unclear + extra, extractor="rules", keep=keep)
 
 
 # --------------------------------------------------------------------- API

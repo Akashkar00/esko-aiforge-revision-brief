@@ -40,9 +40,11 @@ def q(b, qid):
 # ---------------------------------------------------------------- auto-resolve
 def test_only_business_questions_stay_open(auto_brief):
     open_ess = [x.id for x in auto_brief.questions if x.essential and not x.answer]
-    assert open_ess == ["Q_DATE_SYRUP", "Q_CARTON"]
+    # Q_SERVING is genuine missing information on this artwork: 'Serving size 85' prints no unit and
+    # 8 x 85 = 680 does not match the 480 g pack, so no serving size can be verified (never guessed)
+    assert open_ess == ["Q_DATE_SYRUP", "Q_CARTON", "Q_SERVING"]
     # essential questions are listed first
-    assert [x.id for x in auto_brief.questions[:2]] == open_ess
+    assert [x.id for x in auto_brief.questions[:3]] == open_ess
     for x in auto_brief.questions:
         if x.answered_by == "auto":
             assert not x.essential and x.auto_reason and "{" not in x.auto_reason
@@ -53,7 +55,8 @@ def test_defaults_follow_law_email_and_status_quo(auto_brief):
     assert row(auto_brief, "D6").new_value == "Remove badge"                  # law: claim would be false
     assert "Front" in row(auto_brief, "D1b").location and row(auto_brief, "D1b").status == "proposed"
     assert row(auto_brief, "E5").status == "hold"                              # email: barcode comes later
-    assert row(auto_brief, "D2").new_value == "10 servings per container"     # RACC 60 g
+    d2 = row(auto_brief, "D2")                                                 # serving unverifiable: asked
+    assert d2.status == "needs_input" and "about 7 if 85 g, 10 if 60 g RACC" in d2.new_value
     d9 = row(auto_brief, "D9")                                                 # status quo: not marked organic
     assert "without 'Organic'" in d9.new_value and "Vegetable Oil and Honey" in d9.new_value
     assert "Organic Sunflower Oil" not in row(auto_brief, "E2").new_value

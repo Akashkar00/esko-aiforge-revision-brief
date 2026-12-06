@@ -21,10 +21,19 @@ class ChangeRequest(BaseModel):
     value_grounded: bool = True
 
 
+class KeepRequest(BaseModel):
+    """The email asks to leave something exactly as it is: a constraint on the brief, not a change."""
+
+    target: str  # what to keep, as the email names it ("GOLDEN GRAIN", "WHOLESOME MORNINGS", "barcode")
+    element: str = ""  # the kind of thing, when the email says it ("logo", "tagline", "net weight")
+    source_quote: str  # verbatim clause from the email
+
+
 class EmailExtraction(BaseModel):
     changes: list[ChangeRequest]
     unclear_points: list[str] = Field(default_factory=list)
     extractor: Literal["llm", "rules"]
+    keep: list[KeepRequest] = Field(default_factory=list)
 
 
 class SpecSheet(BaseModel):

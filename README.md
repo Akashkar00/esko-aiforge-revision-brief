@@ -54,6 +54,9 @@ The barcode row's reason and conflict C1 cite the GS1 "Declared Net Content" rul
 - **Rulebook with citations.** Derived rows come from a YAML rulebook (`app/rules/impact_rules.yaml`) that cites the CFR, GS1 or USDA section. Arithmetic (oz, servings, type height) is Python, not model output.
 - **It asks only what it must.** A question whose answer follows from the law, the email or the current pack is answered automatically, labelled "auto-resolved" with the reason, and can be changed in one click. Defaults never assume an unstated fact (organic status is only defaulted when the email says so; the barcode stays HOLD). What is left becomes a question with options and the reason it is asked. Export warns about every TBC and HOLD row.
 - **AI proposes, rules verify.** Gemini lists the knock-on changes from the artwork and the email without seeing the rulebook. Each AI impact is checked against the rule rows: a match marks the row "AI + rule ✔", a rule row the AI missed shows "Rule (AI missed)", and an AI impact no rule backs becomes a separate row capped at 0.6 confidence for human review. Impacts on elements that are not on the artwork are dropped. The UI shows how each row was found.
+- **Rows are tiered.** Each row is a *confirmed* instruction (from the email, or a rule-verified consequence), *needs information* (an open question, a TBC value or a press hold) or an *optional recommendation* (advice the designer may skip, or an AI finding no rule backs). The UI header, the brief table and the XLSX/PDF exports show the tier.
+- **"Keep X as is" is a constraint.** Keep instructions resolve to artwork elements (by their printed text, else by role: logo, barcode, net weight, badge…) and go on the do-not-change list with the email quote. A row that would change a kept element is raised as a conflict; a keep that matches nothing is reported, never turned into a question.
+- **Serving sizes are never guessed.** A pack-size change keeps the printed serving size (servings per container are recomputed). Only a single-serving pack's serving follows the pack (21 CFR 101.9(b)(6)); a serving printed without a unit is an essential question.
 - **Human in control.** Accept, edit or reject each row. The audit JSON records decisions, answers, input hashes and AI status.
 - **Evaluated.** `evals/expected_brief.yaml` was written from the plan and eCFR text, before the code. Results below.
 
@@ -65,9 +68,10 @@ The barcode row's reason and conflict C1 cite the GS1 "Declared Net Content" rul
 | Alt case b: replace sunflower seeds with pumpkin seeds | pass (5 checks) |
 | Do-not-change violations | 0 |
 | Auto-resolve checks (essential questions ≤ 3, reasons present, no compliance risk, user override) | pass (8 checks) |
-| Unit tests | 97 passed |
+| Unseen designs (`evals/run_unseen.py`: Golden Grain, Harbor Harvest + 3 synthetic packs incl. a mL/fl oz bottle, 86 generic checks) | 86/86 rules-only and with Gemini (was 62/86 and 69/86; see `docs/UNSEEN_BEFORE_AFTER.md`) |
+| Unit tests | 221 passed |
 
-Alt case a shows the rules generalise: the barcode still goes to HOLD even though the email says "keep it", because a net content change needs a new GTIN. No sample value (600, date syrup, honey) leaks into the 750 g brief.
+Alt case a shows the rules never silently override the email: "keep the barcode" plus a new net content (which needs a new GTIN) is surfaced as a conflict with one question, and the barcode row waits for that decision. No sample value (600, date syrup, honey) leaks into the 750 g brief.
 
 ## Quickstart
 
@@ -80,6 +84,7 @@ uv run streamlit run app/ui.py                 # web UI
 uv run python -m app.impact --no-llm           # CLI, prints the brief, writes outputs/brief.json
 uv run pytest -q                               # tests (about 90 s)
 uv run python evals/run_eval.py                # eval vs answer key (+ junk self-test, alt cases)
+uv run python evals/run_unseen.py [--llm]      # generalisation: 5 packaging designs the code was not built on
 uv run python evals/alt_cases.py               # alt cases only
 uv run python docs/make_diagram.py             # regenerate docs/architecture.png
 uv run --with playwright python scripts/record_demo.py   # re-record docs/demo.mp4 (app on :8502, macOS say, ffmpeg)
@@ -120,13 +125,13 @@ docs/                ARCHITECTURE.md, SUBMISSION.md, DEMO_SCRIPT.md, diagram + s
 
 ## Limitations
 
-- Built and tested on one carton. Element roles come from keyword heuristics in `app/artwork.py` (`PRODUCT_CONFIG` holds the sample's product strings); another carton may need that table edited. Single-page PDFs with a `DESIGN` layer work best; there is a layer-name fallback.
+- Built on one carton, then checked on five unseen designs (`tests/fixtures/unseen/`: two externally supplied artworks (a two-panel pouch and a three-panel carton with printed panel captions and a not-for-print note), a three-panel carton, a single label and a wrap-around bottle label in mL / fl oz, none with layers). Panel captions name the panels and non-printing annotations are ignored. Without layers, panels come from the painted panel rectangles (else the page is one label), barcodes from vector bars, and line-by-line text objects are merged into blocks; element roles come from generic heuristics, with `PRODUCT_CONFIG` only as an optional override for the sample. Raster-only (scanned) artwork is not supported. The three synthetic designs and four of the five emails were written by us (Harbor Harvest’s artwork and email were supplied), so 86/86 is still a self-built eval.
 - The rulebook covers net quantity, ingredient and sweetener changes, copy replacement and barcode holds. Other change types are extracted and located but get few derived rows.
 - US (FDA, USDA, GS1) rules only. The citations were read from eCFR text as of 2026-12-01 and encoded by us; some interpretations (rounding oz down, 85 g vs the 60 g RACC) are flagged "confirm with regulatory".
 - The brief proposes edits; it does not change the artwork file. The annotated proof marks locations only.
 - Mixed-case type height is computed from font size with an estimated x-height ratio; verify on the proof.
 - The AI finds about half of the knock-on changes on its own; the rulebook is what makes the brief complete. Cached replay depends on a prior live run, and live results vary a little between runs.
-- The rules-only email extractor is regex based. It handles the common phrasings ("replacing the X with Y", "the X is now Y", "from 480 g to 600 g", "drop the X") but not every one (for example "the pack goes to 400 g"); the Gemini extractor handles those.
+- The rules-only email extractor is regex based. It handles the common phrasings ("replace [the] X with Y", "use X only (remove Y)", "replace the slogan "A" with "B"", "keep X as is", "the X is now Y", "from 480 g to 600 g", "drop the X") but not every one (for example "the pack goes to 400 g"); the Gemini extractor handles those.
 
 ## Regulatory disclaimer
 

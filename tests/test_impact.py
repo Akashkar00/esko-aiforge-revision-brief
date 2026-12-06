@@ -106,7 +106,8 @@ def test_servings_computation(brief):
     assert d2.status == "needs_input" and "about 7" in d2.new_value and "10" in d2.new_value
     assert any("600/85" in e and "7.06" in e for e in d2.evidence)
     q = next(q for q in brief.questions if q.id == "Q_SERVING")
-    assert "household measure closest to the 60 g RACC" in q.options[0] and "about 7" in q.options[0]
+    assert "keep current" in q.options[0] and "about 7" in q.options[0] and "unit assumed" in q.options[0]
+    assert "60 g (RACC for RTE cereal)" in q.options[1] and q.essential
 
 
 def test_answers_flip_status_and_source():
@@ -198,12 +199,15 @@ def test_new_email_pack_size_row_and_unclear_points():
     assert unclear and any("GMO FREE" in q.text for q in unclear)
 
 
-def test_new_email_swap_and_says_surface_as_unclear():
+def test_new_email_swap_is_a_change_and_says_surfaces_as_unclear():
     e = "Swap cranberries for goji berries. The allergen box should say Contains: Tree Nuts."
     b = analyze(PDF, e, SPEC, use_llm=False)
+    # 'swap X for Y' is a replacement the rules understand (it used to be left as an unclear point)
+    assert any(r.category == "explicit" and "cranberr" in r.current_value.lower() and "goji" in r.new_value.lower()
+               for r in b.rows)
     txt = " ".join(q.text for q in b.questions if q.id.startswith("Q_UNCLEAR")).lower()
-    assert "goji" in txt and "allergen" in txt
-    assert b.meta["no_change_recognised"] is True
+    assert "allergen" in txt and "goji" not in txt
+    assert b.meta["no_change_recognised"] is False
     # the generic "nothing recognised" note is a warning flag, not a question
     assert not any("recognised no change" in q.text for q in b.questions)
 

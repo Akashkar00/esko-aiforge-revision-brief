@@ -1,0 +1,32 @@
+{
+  "changes": [
+    {
+      "element": "Ingredient: sweetener",
+      "action": "replace",
+      "current_value_hint": "maple syrup",
+      "new_value": "agave syrup",
+      "source_quote": "Replace the maple syrup with agave syrup.",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Marketing copy",
+      "action": "replace",
+      "current_value_hint": "Little bites, big mornings",
+      "new_value": "Small bites, sunny mornings",
+      "source_quote": "Change the tagline \"Little bites, big mornings\" to \"Small bites, sunny mornings\".",
+      "confidence": 1.0,
+      "notes": null
+    },
+    {
+      "element": "Net weight",
+      "action": "keep",
+      "current_value_hint": null,
+      "new_value": null,
+      "source_quote": "Please keep the net weight as is.",
+      "confidence": 1.0,
+      "notes": null
+    }
+  ],
+  "unclear_points": []
+}

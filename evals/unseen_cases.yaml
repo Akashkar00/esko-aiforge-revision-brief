@@ -1,0 +1,185 @@
+# Generalisation checks on packaging designs the pipeline was NOT built on.
+# Each check describes the correct behaviour in generic terms (which element, what value, what
+# status, which panel). Nothing here is tuned to a particular implementation, so the same file
+# scores the code before and after a change.
+#
+# row matcher keys (all optional, all must hold for one row):
+#   category: explicit | derived
+#   current_has / new_has / new_lacks: case-insensitive substrings
+#   status_in: list of statuses;  located: true -> the row has at least one artwork rect
+#   panel_has: substring of the row location's panel part
+#   tier_in: confirmed | needs_info | recommendation (rows without a tier never match)
+# checks:
+#   row: <matcher>            at least one row matches
+#   no_row: <matcher>         no row matches
+#   keep: {current_has, reason_has}   a do-not-change item
+#   max_essential: n          essential open questions <= n
+#   no_unclear: true          no Q_UNCLEAR_* question
+#   pdp: true                 a panel is identified as the PDP
+#   q: {id, essential, answered_by_in, reason_has, must_exist}   a question, if asked, must satisfy these
+#   no_duplicates: true       no two rows edit the same element/rects with the same new value
+#   forbid: [strings]         none of these appear in any row (element/current/new/reason/location)
+#                             or question text
+
+cases:
+  golden_grain:
+    pdf: tests/fixtures/unseen/golden_grain.pdf
+    email: tests/fixtures/unseen/golden_grain_email.txt
+    checks:
+      - {name: "front panel identified as PDP", pdp: true}
+      - name: "net quantity 400 g -> 500 g on the PDP, ready"
+        row: {category: explicit, current_has: "400 g", new_has: "500", status_in: [proposed], panel_has: "Front"}
+      - name: "honey located in the ingredient list and replaced by date syrup, no TBC"
+        row: {category: explicit, current_has: "honey", new_has: "date syrup", new_lacks: "TBC", status_in: [proposed], located: true}
+      # the row's new value is an instruction ("Remove 'coconut oil' — the list then reads …"), so it names
+      # the ingredient it removes; what matters is a located, ready removal with no TBC
+      - name: "coconut oil removed from the list, sunflower oil kept, no TBC"
+        row: {category: explicit, current_has: "coconut oil", new_has: "remove 'coconut oil'", new_lacks: "TBC", status_in: [proposed], located: true}
+      - name: "'use sunflower oil only' is not left as an unlocated TBC"
+        no_row: {category: explicit, new_has: "TBC — the ingredient to change is not on the printed list"}
+      - name: "slogan replaced with the email's new copy, on the front panel"
+        row: {category: explicit, current_has: "Crunch into a better morning", new_has: "Golden mornings start with a crunch", status_in: [proposed], panel_has: "Front"}
+      - name: "barcode found on the artwork and held"
+        row: {current_has: "barcode", status_in: [hold], located: true}
+      - name: "'Made with real honey' claim flagged (honey is removed)"
+        row: {category: derived, current_has: "Made with real honey"}
+      - name: "serving size 50 g kept: servings become 10"
+        row: {category: derived, new_has: "10 servings"}
+      - name: "serving size not changed without justification"
+        no_row: {new_has: "60 g", tier_in: [confirmed, needs_info]}
+      - name: "serving size not changed without justification (untiered rows)"
+        no_row: {new_has: "Serving size __"}
+      - {name: "keep: GOLDEN GRAIN logo is a constraint", keep: {current_has: "GOLDEN GRAIN", reason_has: "email"}}
+      - {name: "keep: WHOLESOME MORNINGS tagline is a constraint", keep: {current_has: "WHOLESOME MORNINGS", reason_has: "email"}}
+      - {name: "keep instructions are not turned into questions", no_unclear: true}
+      - {name: "changed elements are not on the do-not-change list", no_keep: ["Made with real honey", "coconut oil", "Crunch into a better morning"]}
+      - {name: "at most 2 essential questions", max_essential: 2}
+      - {name: "every row has a real panel (no whole-page fallback)", no_row: {panel_has: "Page"}}
+      - name: "no sample values leak in"
+        forbid: ["Berry Crunch", "Dancing Fish", "480", "Left side panel", "%RI", "Vegan", "NO ADDED SUGAR", "Honey's position"]
+      - {name: "rows are tiered (confirmed / needs info / recommendation)", row: {tier_in: [confirmed]}}
+      - {name: "no duplicate rows", no_duplicates: true}
+
+  trail_bar:
+    pdf: tests/fixtures/unseen/trail_bar.pdf
+    email: tests/fixtures/unseen/trail_bar_email.txt
+    checks:
+      - {name: "front panel identified as PDP", pdp: true}
+      - name: "net quantity 50 g -> 45 g, ready"
+        row: {category: explicit, current_has: "50 g", new_has: "45 g", status_in: [proposed]}
+      - name: "whey protein isolate located and replaced with pea protein"
+        row: {category: explicit, current_has: "whey protein isolate", new_has: "pea protein", located: true}
+      - name: "slogan replaced on the front panel"
+        row: {category: explicit, current_has: "Fuel the trail ahead", new_has: "Trail-ready energy", status_in: [proposed], panel_has: "Front"}
+      - name: "allergen statement flagged: milk came from whey"
+        row: {category: derived, current_has: "Contains: Peanuts, Milk"}
+      - name: "'10g Protein' claim flagged for re-verification"
+        row: {category: derived, current_has: "10g Protein"}
+      - name: "single-serving pack: serving size follows the pack (45 g)"
+        row: {category: derived, new_has: "45 g", current_has: "Serving size 1 bar (50 g)"}
+      - name: "barcode found on the artwork"
+        row: {current_has: "barcode", located: true}
+      - {name: "keep: GLUTEN FREE badge is a constraint", keep: {current_has: "GLUTEN FREE", reason_has: "email"}}
+      - name: "email keeps the barcode but the new net content needs a new GTIN: a decision, not a silent HOLD"
+        q: {id: Q_BARCODE, essential: true, must_exist: true}
+      - name: "the barcode row is not marked ready while that conflict is open"
+        row: {current_has: "barcode", tier_in: [needs_info], located: true}
+      - {name: "no duplicate rows", no_duplicates: true}
+      - {name: "keep instructions are not turned into questions", no_unclear: true}
+      - {name: "every row has a real panel (no whole-page fallback)", no_row: {panel_has: "Page"}}
+      - name: "no sample values leak in"
+        forbid: ["Berry Crunch", "Dancing Fish", "480", "Left side panel", "%RI", "Vegan", "date syrup", "Granola"]
+
+  oat_bites:
+    pdf: tests/fixtures/unseen/oat_bites.pdf
+    email: tests/fixtures/unseen/oat_bites_email.txt
+    checks:
+      - name: "maple syrup located with its declared % and replaced by agave syrup"
+        row: {category: explicit, current_has: "maple syrup (12%)", new_has: "agave syrup", located: true}
+      - name: "a declared percentage is genuine missing information (asked, not guessed)"
+        row: {category: explicit, current_has: "maple syrup", status_in: [needs_input]}
+      - name: "tagline replaced"
+        row: {category: explicit, current_has: "Little bites, big mornings", new_has: "Small bites, sunny mornings", status_in: [proposed]}
+      - name: "'Made with real maple syrup' claim flagged"
+        row: {category: derived, current_has: "Made with real maple syrup"}
+      - name: "net weight kept: no net quantity change"
+        no_row: {current_has: "200 g", category: explicit}
+      - {name: "keep: net weight is a constraint", keep: {current_has: "200 g", reason_has: "email"}}
+      - {name: "keep instructions are not turned into questions", no_unclear: true}
+      - name: "no servings change (pack size unchanged)"
+        no_row: {new_has: "servings per container", category: derived}
+      - name: "no sample values leak in"
+        forbid: ["Berry Crunch", "Dancing Fish", "480", "Left side panel", "%RI", "Vegan", "honey", "Granola"]
+
+  harbor_harvest:
+    pdf: tests/fixtures/unseen/harbor_harvest.pdf
+    email: tests/fixtures/unseen/harbor_harvest_email.txt
+    checks:
+      - {name: "front panel identified as PDP", pdp: true}
+      - name: "net quantity on the front panel 300 g -> 450 g in the artwork's own style, ready"
+        row: {category: explicit, current_has: "NET WT 300 g (10.58 OZ)", new_has: "NET WT 450 g (15.87 OZ)", status_in: [proposed], panel_has: "Front"}
+      - name: "net quantity on the side panel (set on two lines) is found and changed too"
+        row: {category: explicit, current_has: "NET WT 300 g", new_has: "450 g", panel_has: "Side"}
+      - {name: "nothing is reported 'not found' on the artwork", no_row: {panel_has: "Not found"}}
+      - name: "sesame seeds located in the ingredient list and replaced by pumpkin seeds, no TBC"
+        row: {category: explicit, current_has: "sesame seeds", new_has: "pumpkin seeds", new_lacks: "TBC", status_in: [proposed], located: true}
+      - name: "'our current slogan' resolved to the printed slogan and replaced (full quoted copy)"
+        row: {category: explicit, current_has: "A little coast in every crunch", new_has: "Naturally baked, perfectly crunchy.", status_in: [proposed], panel_has: "Front"}
+      - name: "barcode found on the artwork and held"
+        row: {current_has: "barcode", status_in: [hold], located: true}
+      - name: "servings per container recomputed from the kept 30 g serving: 15"
+        row: {category: derived, current_has: "10 servings per container", new_has: "15 servings per container"}
+      - name: "the '10 SERVINGS PER PACK' callout on the side panel changes too"
+        row: {category: derived, current_has: "10 SERVINGS PER PACK", new_has: "15 SERVINGS PER PACK", panel_has: "Side"}
+      - name: "serving size not changed (the email says it stays)"
+        no_row: {current_has: "Serving size 30 g", tier_in: [confirmed, needs_info]}
+      - {name: "serving size kept as an email constraint", keep: {current_has: "Serving size", reason_has: "email"}}
+      - name: "the serving question, if asked, is settled by the email"
+        q: {id: Q_SERVING, essential: false, reason_has: "email"}
+      - name: "allergen statement flagged: sesame leaves the recipe"
+        row: {category: derived, current_has: "CONTAINS: WHEAT, SESAME", new_has: "CONTAINS: WHEAT.", new_lacks: "TBC", tier_in: [needs_info]}
+      - {name: "front claim naming sesame flagged", row: {category: derived, current_has: "Made with toasted sesame"}}
+      - {name: "side copy naming sesame flagged", row: {category: derived, current_has: "Baked with toasted sesame"}}
+      - {name: "back story copy naming sesame flagged", row: {category: derived, current_has: "Toasted sesame gives"}}
+      - {name: "keep: brand logo", keep: {current_has: "HARBOR HARVEST", reason_has: "email"}}
+      - {name: "keep: product name", keep: {current_has: "SEA SALT", reason_has: "email"}}
+      - {name: "keep: storage instructions", keep: {current_has: "Store in a cool", reason_has: "email"}}
+      - {name: "keep: colours and illustrations", keep: {current_has: "colour", reason_has: "email"}}
+      - {name: "keep instructions are not turned into questions", no_unclear: true}
+      - {name: "at most 1 essential question (the pack capacity)", max_essential: 1}
+      - name: "changed elements are not on the do-not-change list"
+        no_keep: ["A little coast", "Made with toasted sesame", "CONTAINS: WHEAT", "NET WT 300", "10 SERVINGS"]
+      - name: "panel labels and the not-for-print note are not treated as artwork"
+        no_keep: ["FRONT PANEL", "BACK PANEL", "SIDE PANEL", "NOT FOR PRINT"]
+      - {name: "no duplicate rows", no_duplicates: true}
+      - {name: "every row has a real panel (no whole-page fallback)", no_row: {panel_has: "Page"}}
+      - name: "no sample values leak in"
+        forbid: ["Berry Crunch", "Dancing Fish", "480", "Left side panel", "%RI", "Vegan", "honey", "date syrup", "Granola", "NOT FOR PRINT"]
+      - {name: "rows are tiered (confirmed / needs info / recommendation)", row: {tier_in: [confirmed]}}
+
+  brightwater:   # wrap-around bottle label: volume (fl oz + mL), single label, no panel shapes
+    pdf: tests/fixtures/unseen/brightwater.pdf
+    email: tests/fixtures/unseen/brightwater_email.txt
+    checks:
+      - {name: "the label is the PDP", pdp: true}
+      - name: "net contents 500 mL -> 750 mL as a US fluid declaration (fl oz, pints, mL)"
+        row: {category: explicit, current_has: "16.9 FL OZ (500 mL)", new_has: "25.3 FL OZ (1 PT 9.3 FL OZ) 750 mL", status_in: [proposed]}
+      - name: "servings per container recomputed from the printed 240 mL serving"
+        row: {category: derived, current_has: "about 2 servings per container", new_has: "about 3 servings per container"}
+      - name: "the 'Serves 2' callout follows"
+        row: {category: derived, current_has: "Serves 2", new_has: "about 3"}
+      - name: "'swap the cane sugar for …' located and replaced, no TBC"
+        row: {category: explicit, current_has: "cane sugar", new_has: "stevia leaf extract", new_lacks: "TBC", status_in: [proposed], located: true}
+      - name: "added sugars line flagged (cane sugar leaves)"
+        row: {category: derived, current_has: "Includes 24 g Added Sugars"}
+      - name: "barcode found and held"
+        row: {current_has: "barcode", status_in: [hold], located: true}
+      - {name: "keep: BRIGHTWATER logo", keep: {current_has: "BRIGHTWATER", reason_has: "email"}}
+      - {name: "keep: the quoted line", keep: {current_has: "Light, bright and bubbly", reason_has: "email"}}
+      - {name: "keep instructions are not turned into questions", no_unclear: true}
+      - {name: "at most 1 essential question (the pack capacity)", max_essential: 1}
+      - {name: "no duplicate rows", no_duplicates: true}
+      - name: "a liquid is never declared in grams"
+        forbid: ["750 g", "750g", "240 g", "NET WT"]
+      - name: "no sample values leak in"
+        forbid: ["Berry Crunch", "Dancing Fish", "480 g", "480g", "%RI", "honey", "date syrup", "Granola"]

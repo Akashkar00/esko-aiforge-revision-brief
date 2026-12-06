@@ -1,0 +1,32 @@
+{
+  "impacts": [
+    {
+      "title": "Front-of-pack claim: Made with real maple syrup",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the statement 'Made with real maple syrup' or replace it with a valid claim reflecting the new agave syrup recipe.",
+      "why": "The product no longer contains maple syrup, so retaining this claim would be false and misleading to consumers.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Nutrition Facts: Carbohydrate, sugar, and calorie values",
+      "element_ids": [
+        "el_008"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the Nutrition Facts table, verifying Calories, Total Carbohydrate, Total Sugars, and Added Sugars against the new agave syrup recipe analysis.",
+      "why": "Agave syrup differs in moisture and sugar composition from maple syrup, altering the analytical nutrition values per serving.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Product specification: Master recipe and BOM records",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the finished product specification, Bill of Materials (BOM), and manufacturing batch records to list agave syrup.",
+      "why": "Internal production, purchasing, and quality records must reflect the ingredient substitution to maintain traceability and regulatory compliance.",
+      "confidence": 0.92
+    }
+  ]
+}

@@ -51,3 +51,6 @@ button[kind="primary"]:hover { background: var(--acc-dark); border-color: var(--
 .plain { font-size:.95rem; color: var(--ink); margin:.25rem 0 .1rem 0; }
 .autoq { border:1px solid var(--line); border-radius:8px; padding:.45rem .75rem; margin-bottom:.4rem; background:#FCFDFB; }
 .autoq .a { font-weight:600; } .autoq .w { color: var(--muted); font-size:.84rem; }
+
+/* confirmed / needs information / optional recommendation split under the header chips */
+.tiers { margin: -4px 0 10px; font-size: 0.9rem; color: #444; }

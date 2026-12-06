@@ -1,0 +1,42 @@
+{
+  "impacts": [
+    {
+      "title": "Front-of-pack claim: 'Made with real maple syrup'",
+      "element_ids": [
+        "el_004"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove the claim 'Made with real maple syrup' or update it to reference agave syrup if desired.",
+      "why": "Removing maple syrup from the formulation makes this front-of-pack claim false and legally misleading.",
+      "confidence": 1.0
+    },
+    {
+      "title": "Nutrition Facts: Carbohydrate, sugar, and calorie values",
+      "element_ids": [
+        "el_008"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and verify the values for Calories, Total Carbohydrate, Total Sugars, and Added Sugars using the nutritional profile of the new agave syrup.",
+      "why": "Agave syrup has a different sugar composition, moisture level, and caloric density than maple syrup, which alters the mandatory nutritional panel.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Barcode: GTIN reassessment",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Review with the commercial team whether a new GTIN/barcode is required under GS1 standards and update the barcode artwork if assigned a new number.",
+      "why": "Replacing a sweetener that was previously a characterizing ingredient featured in a front-of-pack claim can trigger a new GTIN requirement.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Product specification: Finished goods content sheet",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the technical product specification, bill of materials (BOM), and supplier compliance records to substitute agave syrup for maple syrup.",
+      "why": "Regulatory and QA records must accurately match the active recipe and packaging declarations.",
+      "confidence": 0.95
+    }
+  ]
+}

@@ -139,6 +139,25 @@ def _locate_ex(artwork: ArtworkModel, text: str) -> dict:
             "hits": hits}
 
 
+def locate_all(artwork: ArtworkModel, text: str) -> list[tuple[list[BBox], str, ArtworkElement, str]]:
+    """Every printed occurrence of `text`, one entry per element (panel order): (rects, location,
+    element, located span). [] if absent. Use it when a change applies to each copy on the pack."""
+    r = locate_ex(artwork, text)
+    els = {e.id: e for e in artwork.elements}
+    by_el: dict[str, list[dict]] = {}
+    for h in r["hits"]:
+        if h["element_id"] in els and els[h["element_id"]].visible:
+            by_el.setdefault(h["element_id"], []).append(h)
+    order = {e.id: i for i, e in enumerate(artwork.elements)}
+    out = []
+    for eid in sorted(by_el, key=lambda k: order[k]):
+        hs = by_el[eid]
+        rects = [tuple(h["bbox"]) for h in hs]
+        out.append((rects, element_location(els[eid], rects), els[eid],
+                    " ".join(h["matched_text"] for h in hs).strip()))
+    return out
+
+
 def locate(artwork: ArtworkModel, text: str) -> tuple[list[BBox], str, ArtworkElement | None]:
     """(rects, location_str, element|None). ([], "Not found on artwork", None) if absent."""
     r = locate_ex(artwork, text)

@@ -1,0 +1,73 @@
+{
+  "impacts": [
+    {
+      "title": "Marketing claim: 'Made with real honey'",
+      "element_ids": [
+        "el_013"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove or replace the 'Made with real honey' marketing claim.",
+      "why": "Honey has been replaced with date syrup in the recipe, making this claim false and deceptive under FDA labeling regulations.",
+      "confidence": 1.0
+    },
+    {
+      "title": "Ingredient declaration: recipe formulation update",
+      "element_ids": [
+        "el_008",
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Revise the ingredient list text to replace 'honey' with 'date syrup' and remove 'coconut oil', listing ingredients in descending order of predominance by weight.",
+      "why": "The printed ingredient statement must accurately reflect the new formulation.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Servings per container: update count",
+      "element_ids": [
+        "el_014"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Change '8 servings per container' to '10 servings per container' in the Nutrition Facts panel.",
+      "why": "Increasing the total net weight from 400 g to 500 g with a 50 g serving size yields 10 servings per container.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts panel: nutrient values recalculation",
+      "element_ids": [
+        "el_014"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the nutrient values (calories, fat breakdown, carbohydrates, and sugars) to reflect the removal of coconut oil and replacement of honey with date syrup.",
+      "why": "The recipe reformulation changes the fatty acid profile and sugar composition of the granola.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Barcode: UPC digits and assignment",
+      "element_ids": [
+        "el_020",
+        "el_021",
+        "el_022"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Remove existing UPC numbers and assign a new GTIN/UPC barcode once ready for production.",
+      "why": "Under GS1 standards, a 25% change in net weight and recipe reformulation requires a new unique GTIN.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Carton dieline: capacity and physical dimensions",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Assess package volume and update dieline dimensions if required to accommodate 500 g of product.",
+      "why": "Increasing package net weight by 25% may require a larger carton to prevent overfilling or seam failure.",
+      "confidence": 0.88
+    },
+    {
+      "title": "Product specification and technical file",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update internal finished product specifications, bill of materials (BOM), and regulatory files with the new net weight, recipe, and nutritional data.",
+      "why": "Internal quality and regulatory documentation must align with the updated commercial packaging.",
+      "confidence": 0.92
+    }
+  ]
+}

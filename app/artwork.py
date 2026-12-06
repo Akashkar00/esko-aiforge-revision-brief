@@ -349,6 +349,224 @@ def _derive_panels(page: pymupdf.Page, drawings: list[dict], guides: list[_Unit]
     return panels
 
 
+_NF_START = re.compile(r"^\s*nutrition facts", re.I)
+_ING_START = re.compile(r"^\s*ingredients\b", re.I)
+
+
+def _panels_from_shapes(page_rect: pymupdf.Rect, drawings: list[dict], units: list["_Unit"],
+                        warnings: list[str]) -> list[Panel] | None:
+    """Panels for artwork with no 'Artwork panel' layer: the large painted or outlined rectangles that
+    together hold the text (a pouch front/back, the faces of a flat carton). Named from content: the
+    face with the net quantity and the largest type is the PDP, the face with the Nutrition Facts or
+    ingredients is the back, the rest are side panels. None if the page has no such structure."""
+    page_area = page_rect.get_area()
+    cands = []
+    for d in drawings:
+        if not _is_rect_like(d) or (d.get("fill") is None and d.get("color") is None):
+            continue
+        r = pymupdf.Rect(d["rect"])
+        if r.width < 100 or r.height < 100 or not 0.08 * page_area <= r.get_area() <= 0.97 * page_area:
+            continue
+        cands.append(r)
+    outer: list[pymupdf.Rect] = []
+    for r in sorted(cands, key=lambda r: -r.get_area()):
+        if not any((o + (-2, -2, 2, 2)).contains(r) for o in outer):
+            outer.append(r)
+    if len(outer) < 2 or not units:
+        return None
+    if any((a & b).get_area() > 0.1 * min(a.get_area(), b.get_area())
+           for i, a in enumerate(outer) for b in outer[i + 1:]):
+        return None
+    inside = [[u for u in units if r.contains(pymupdf.Point(_center(u.bbox)))] for r in outer]
+    if sum(len(x) for x in inside) < 0.8 * len(units):
+        return None
+
+    def score(us: list[_Unit]) -> float:
+        big = max((u.main.size for u in us), default=0.0)
+        net = any(_QTY_RE.match(u.text.strip()) and len(u.text.strip()) <= _QTY_MAX_LEN for u in us)
+        nf = any(_NF_START.match(u.text) for u in us)
+        return big + (25 if net else 0) - (40 if nf else 0)
+
+    order = sorted(range(len(outer)), key=lambda i: -score(inside[i]))
+    names: dict[int, str] = {order[0]: "Front panel (PDP)"}
+    back = next((i for i in order[1:] if any(_NF_START.match(u.text) or _ING_START.match(u.text)
+                                              for u in inside[i])), None)
+    if back is not None:
+        names[back] = "Back panel"
+    rest = [i for i in sorted(range(len(outer)), key=lambda i: outer[i].x0) if i not in names]
+    for n, i in enumerate(rest, 1):
+        names[i] = "Side panel" if len(rest) == 1 else f"Side panel {n}"
+    warnings.append("No 'Artwork panel' layer: panels taken from the large painted rectangles; the "
+                    "PDP is the one with the net quantity and the largest type (verify)")
+    panels = [Panel(name=names[i], bbox=_bb(outer[i]), is_pdp=i == order[0]) for i in range(len(outer))]
+    panels.sort(key=lambda p: (not p.is_pdp, p.bbox[0]))
+    return panels
+
+
+# dieline annotations, not artwork: panel captions and proof notes
+_PANEL_LABEL_RE = re.compile(r"^(?:(front|back|rear|side|left|right|top|bottom|end|base)(?:\s+(?:side|end))?\s+panel"
+                             r"(?:\s*\d+)?|principal display panel|information panel)$", re.I)
+_NOT_FOR_PRINT_RE = re.compile(r"\b(not for print(?:ing)?|do not print|for position only|fpo|non[- ]printing)\b", re.I)
+
+
+def _annotation_units(units: list["_Unit"], panels: list[Panel]) -> tuple[list["_Unit"], list["_Unit"]]:
+    """(panel-caption units, all non-printing annotation units). An annotation is a panel caption
+    ('FRONT PANEL'), a proof note ('… NOT FOR PRINT') or text outside every detected panel."""
+    labels, notes = [], []
+    for u in units:
+        t = u.text.strip()
+        cx, cy = _center(u.bbox)
+        inside = any(p.bbox[0] <= cx <= p.bbox[2] and p.bbox[1] <= cy <= p.bbox[3] for p in panels)
+        if _PANEL_LABEL_RE.match(t):
+            labels.append(u)
+        elif _NOT_FOR_PRINT_RE.search(t) or not inside:
+            notes.append(u)
+    return labels, labels + notes
+
+
+def _apply_panel_labels(panels: list[Panel], labels: list["_Unit"], warnings: list[str]) -> None:
+    """Name each panel after the caption printed on or just above it; a 'front' caption makes that
+    panel the PDP (the caption is the designer's statement, the type-size score only a guess)."""
+    named = {}
+    for u in labels:
+        cx, cy = _center(u.bbox)
+        p = next((p for p in panels if p.bbox[0] <= cx <= p.bbox[2] and p.bbox[1] - 60 <= cy <= p.bbox[3]), None)
+        if p is not None and id(p) not in named:
+            named[id(p)] = u.text.strip()
+    if not named:
+        return
+    front = [p for p in panels if re.match(r"(front|principal)", named.get(id(p), ""), re.I)]
+    if front:
+        for p in panels:
+            p.is_pdp = p is front[0]
+    for p in panels:
+        cap = named.get(id(p))
+        if cap:
+            base = re.sub(r"\s+", " ", cap).strip().capitalize()
+            p.name = base + (" (PDP)" if p.is_pdp and "(PDP)" not in base else "")
+    warnings.append("Panel names taken from the panel captions printed on the dieline")
+
+
+def _single_label_panel(page_rect: pymupdf.Rect, units: list["_Unit"], warnings: list[str]) -> list[Panel]:
+    """A one-face label: the whole page is the label, and it is the PDP when it carries the net quantity."""
+    net = any(_QTY_RE.match(u.text.strip()) and len(u.text.strip()) <= _QTY_MAX_LEN for u in units)
+    warnings.append("No panel structure found: the page is treated as one label"
+                    + (" (it carries the net quantity, so it is the PDP)" if net else ""))
+    return [Panel(name="Label (single panel)", bbox=_bb(page_rect), is_pdp=net)]
+
+
+def _barcode_rects(drawings: list[dict]) -> list[pymupdf.Rect]:
+    """Barcodes drawn as plain vector art: runs of >= 10 thin, tall bars (filled rects or stroked
+    lines) that share a baseline band."""
+    bars = []
+    for d in drawings:
+        r = pymupdf.Rect(d["rect"])
+        if r.height < 15:
+            continue
+        items = d.get("items") or []
+        if d.get("fill") is not None and _is_rect_like(d) and 0.2 <= r.width <= 5 and r.height >= 4 * r.width:
+            bars.append(r)
+        elif d.get("color") is not None and items and all(i[0] == "l" for i in items) and r.width <= 0.5:
+            w = float(d.get("width") or 1.0)
+            bars.append(pymupdf.Rect(r.x0 - w / 2, r.y0, r.x1 + w / 2, r.y1))
+    groups: list[list[pymupdf.Rect]] = []
+    for r in sorted(bars, key=lambda r: r.x0):
+        for g in groups:
+            last = g[-1]
+            ov = min(r.y1, last.y1) - max(r.y0, last.y0)
+            if r.x0 - last.x1 <= 6 and ov >= 0.6 * min(r.height, last.height):
+                g.append(r)
+                break
+        else:
+            groups.append([r])
+    return [_union(g) for g in groups if len(g) >= 10]
+
+
+# headings that introduce the block printed right under them
+_HEADING_RE = re.compile(
+    r"^(ingredients|allergens?|allergen information|allergy (?:advice|information)|contains|"
+    r"packed (?:for|by)|manufactured (?:for|by)|distributed (?:for|by)|produced (?:for|by)|made by|"
+    r"storage|directions|nutrition information)\s*:?$", re.I)
+
+
+def _single_line(u: "_Unit") -> bool:
+    return len(u.lines) == 1 and all(s.horizontal for s in u.spans) and \
+        not all(len(s.glyphs) == 1 for s in u.spans)
+
+
+_CONNECTOR_START = re.compile(r"^\(|^(?:per|of|for|and|&|with|in|from)\b", re.I)
+
+
+def _bold(font: str) -> bool:
+    return bool(re.search(r"bold|black|heavy|semibold|demi", font or "", re.I))
+
+
+def _is_heading(u: "_Unit", nxt: "_Unit | None" = None) -> bool:
+    """A section heading: a known heading word ('INGREDIENTS', 'Packed for') or a short bold all-caps
+    line ('OUR STORY', 'STORAGE') whose next line is body text in a lighter weight."""
+    t = u.text.strip()
+    if _HEADING_RE.match(t):
+        return True
+    if not (t.isupper() and len(t.split()) <= 3 and _bold(u.main.font) and not re.search(r"\d", t)):
+        return False
+    return nxt is not None and not _bold(nxt.main.font) and not nxt.text.strip().isupper()
+
+
+def _continues(a: "_Unit", b: "_Unit", block: list["_Unit"]) -> bool:
+    """True if single-line text object `b` is the next printed line of the block ending in `a`."""
+    sa, sb = a.main.size, b.main.size
+    if b.bbox.y0 < a.bbox.y0 + 0.5 * sa:  # not below
+        return False
+    gap = b.bbox.y0 - a.bbox.y1
+    bt = b.text.strip()
+    if _HEADING_RE.match(bt) or _ALLERGEN_RE.match(bt) or _NF_START.match(bt):
+        return False  # a new section never continues the previous one
+    left = abs(a.bbox.x0 - b.bbox.x0) <= 2
+    centred = abs(_center(a.bbox)[0] - _center(b.bbox)[0]) <= (0.3 * max(sa, sb) if max(sa, sb) >= 18 else 3)
+    if len(block) == 1 and _is_heading(a, b):
+        return gap <= 0.9 * max(sa, sb) and abs(a.bbox.x0 - b.bbox.x0) <= 3 and abs(sa - sb) <= 3
+    in_section = len(block) >= 2 and _is_heading(block[0], block[1])
+    # a line that only continues the one above: '(10.58 OZ)' under 'NET WT 300 g', 'PER PACK' under
+    # '10 SERVINGS'; type size may step down
+    if (_CONNECTOR_START.match(bt) and (left or centred) and abs(sa - sb) <= 0.35 * max(sa, sb)
+            and gap <= 0.8 * max(sa, sb) and a.text.rstrip()[-1:] not in ".!?"):
+        return True
+    # a display name stacked on two lines in bold capitals ('SEA SALT' / 'OAT CRACKERS')
+    at = a.text.strip()
+    if (at.isupper() and bt.isupper() and _bold(a.main.font) and _bold(b.main.font) and centred
+            and min(sa, sb) >= 0.8 * max(sa, sb) and gap <= 0.35 * min(sa, sb)
+            and len(at.split()) <= 4 and len(bt.split()) <= 4 and not re.search(r"[\d.!?:]", at + bt)
+            and len(block) == 1):
+        return True
+    if abs(sa - sb) > 0.6 or a.main.font != b.main.font or gap > 0.7 * sa:
+        return False
+    # inside a headed section ('STORAGE' + sentences) a full stop does not end the block
+    return (left or centred) and (in_section or a.text.rstrip()[-1:] not in ".!?")
+
+
+def _merge_blocks(units: list["_Unit"]) -> list["_Unit"]:
+    """Join text objects that are lines of one block (artwork exported one line per text object):
+    paragraph continuation lines with the same font, a heading with the block under it, a headline
+    set on two lines. Multi-line text objects are left as they are."""
+    blocks: list[list[_Unit]] = []
+    for u in sorted(units, key=lambda u: (round(u.bbox.y0, 1), u.bbox.x0)):
+        if _single_line(u):
+            blk = next((b for b in blocks if _single_line(b[-1]) and _continues(b[-1], u, b)), None)
+            if blk is not None:
+                blk.append(u)
+                continue
+        blocks.append([u])
+    out = []
+    for blk in blocks:
+        if len(blk) == 1:
+            out.append(blk[0])
+            continue
+        m = _Unit(seqno=blk[0].seqno, spans=[s for u in blk for s in u.spans])
+        m.lines = [ln for u in blk for ln in u.lines]
+        out.append(m)
+    return out
+
+
 def panel_of(bbox: BBox | pymupdf.Rect, panels: list[Panel]) -> str:
     """Name of the panel containing the bbox centre (smallest wins); nearest panel otherwise."""
     cx, cy = _center(bbox)
@@ -371,16 +589,44 @@ def panel_of(bbox: BBox | pymupdf.Rect, panels: list[Panel]) -> str:
 _BADGE_RE = re.compile(r"^(no added sugar|oven baked|gmo free|non[- ]?gmo|gluten[- ]free|"
                        r"vegan|organic|kosher|high[- ]protein|low sugar)$", re.I)
 # net quantity: only for short standalone units ("480g", "Net Wt. 16 oz")
-_QTY_RE = re.compile(r"(?i)^(net\s*(wt|weight|contents?)\.?\s*)?[\d.]+\s?(g|kg|oz|lb)s?\b")
+_QTY_RE = re.compile(r"(?i)^(net\s*(wt|weight|contents?|vol)\.?\s*:?\s*)?[\d.]+\s?(fl\.?\s?oz|ml|cl|l|g|kg|oz|lb)s?\b"
+                     r"(?!\s+(?:of\s+)?(?:protein|fib|sugar|fat|carb|sodium|salt|whole))")
 _QTY_MAX_LEN = 24
+
+
+# product claims: short statements about the recipe or its nutrition (generic, any product)
+_CLAIM_RE = re.compile(
+    r"^(made with|with real|real \w+|no artificial|no added|free from|contains no|"
+    r"\d+(?:\.\d+)?\s?g\s+(?:of\s+)?(?:protein|fib(?:re|er))|high[- ](?:in[- ])?(?:fib(?:re|er)|protein)|"
+    r"(?:good|excellent) source|source of|low[- ](?:fat|sugar|sodium|calorie)|reduced|lightly sweetened|"
+    r"all[- ]natural|natural|100\s?%|whole ?grain|gluten[- ]free|non[- ]?gmo|vegan|vegetarian|keto|"
+    r"sugar[- ]free|organic)\b", re.I)
+_ALLERGEN_RE = re.compile(r"^(allergen|allergy|contains\b|may contain)", re.I)
+_PRODUCER_RE = re.compile(r"^((produced|packed|manufactured|distributed) (for|by)|made by)\b", re.I)
+
+
+def _qty_amount(text: str) -> float | None:
+    """Grams in a net-quantity statement (metric part first, else ounces converted), for comparing
+    the copies printed on different panels."""
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(kg|g|ml|cl|l)\b", text, re.I)
+    if m:
+        v = float(m.group(1).replace(",", "."))
+        return round(v * {"kg": 1000, "l": 1000, "cl": 10}.get(m.group(2).lower(), 1), 1)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*oz\b", text, re.I)
+    return round(float(m.group(1)) * 28.3495, 0) if m else None
+
+
+def _italic(font: str) -> bool:
+    return bool(re.search(r"italic|oblique", font or "", re.I))
 
 
 def _role(u_text: str, font: str, size: float) -> str:
     t, low = u_text.strip(), u_text.strip().lower()
     cfg = PRODUCT_CONFIG
+    words = len(t.split())
     if low.startswith("ingredients"):
         return "ingredients"
-    if low.startswith("allergen"):
+    if _ALLERGEN_RE.match(low):
         return "allergen"
     if low.startswith("dietary information"):
         return "dietary"
@@ -394,15 +640,55 @@ def _role(u_text: str, font: str, size: float) -> str:
         return "product_name" if size >= 30 else "brand"
     if low in cfg["product_name_exact"]:
         return "product_name"
-    if low.startswith("produced by"):
+    if low.startswith("produced by") or _PRODUCER_RE.match(low):
         return "producer"
-    if any(k in low for k in ("store in", "keep pack", "best before")):
+    if any(k in low for k in ("store in", "keep pack", "best before", "refrigerate", "once opened")):
         return "storage"
     if "certified organic" in low or "certified vegan" in low:
         return "certification"
-    if size >= 12 and len(t.split()) >= 3 and t[-1] in "!.":
+    if _CLAIM_RE.match(low) and words <= 8:
+        return "claim"
+    if _italic(font) and words <= 10 and not re.search(r"\d", t):
+        return "tagline"  # a slogan set in italics (with or without a full stop)
+    if size >= 12 and words >= 3 and t[-1] in "!.":
         return "marketing_copy"
+    if t.isupper() and words <= 4 and size <= 12 and not re.search(r"[\d:]", t):
+        return "tagline"  # a short all-caps strapline
     return "other"
+
+
+def _context_roles(drafts: list[ArtworkElement], panels: list[Panel]) -> None:
+    """Roles that need the whole layout: the brand is large text repeated across the pack (or the
+    second-largest headline), the product name is the largest headline on the PDP."""
+    texts = [e for e in drafts if e.kind == "text"]
+    key = lambda e: re.sub(r"\W+", " ", e.text).strip().casefold()  # noqa: E731
+    counts: dict[str, int] = {}
+    for e in texts:
+        counts[key(e)] = counts.get(key(e), 0) + 1
+    # the brand is the name the producer line repeats ('Distributed by Brightwater Beverage Co.'),
+    # whatever its size; decided before the product name so a brand set biggest is not mistaken
+    producer = " ".join(key(e) for e in texts if e.role == "producer")
+    if producer:
+        for e in texts:
+            k = key(e)
+            if (e.role in ("other", "product_name") and (e.size or 0) >= 14 and 1 <= len(k.split()) <= 3
+                    and not re.search(r"\d", k) and re.search(rf"\b{re.escape(k)}\b", producer)):
+                e.role = "brand"
+    if not any(e.role == "product_name" for e in texts):
+        pdp = next((p.name for p in panels if p.is_pdp), None)
+        big = [e for e in texts if e.role == "other" and (e.size or 0) >= 18
+               and (pdp is None or e.panel == pdp) and not re.search(r"\d", e.text)]
+        if big:
+            top = max(big, key=lambda e: (e.size or 0, len(e.text)))
+            for e in texts:  # the same name repeated elsewhere (e.g. on the back) is the product name too
+                if e.role == "other" and key(e) == key(top):
+                    e.role = "product_name"
+            for e in big:
+                if e.role == "other" and len(e.text.split()) <= 4:
+                    e.role = "brand"
+    for e in texts:
+        if e.role == "other" and counts[key(e)] >= 2 and (e.size or 0) >= 12 and len(e.text.split()) <= 4:
+            e.role = "brand"
 
 
 # --------------------------------------------------------------------------- core parse
@@ -552,7 +838,10 @@ def parse_artwork(pdf_path: str | Path) -> ArtworkModel:
         else:
             def is_print(layer: str) -> bool:
                 return not _non_print(layer)
-            if any(is_print(s.layer) and not _is_guide(s.layer) for s in spans):
+            printable = any(is_print(s.layer) and not _is_guide(s.layer) for s in spans)
+            if printable and not any(s.layer for s in spans):
+                pass  # a PDF without optional-content layers: all text is art, nothing to warn about
+            elif printable:
                 warnings.append(f"No text on a layer named '{DESIGN_LAYER}': treating all text not on a "
                                 "known non-print layer (guides, cut, crease, glue, ...) as printable art")
             else:
@@ -560,8 +849,25 @@ def parse_artwork(pdf_path: str | Path) -> ArtworkModel:
                                 "is on a non-print layer); the model is empty")
         design = _build_units([s for s in spans if is_print(s.layer) and not _is_guide(s.layer)])
         guides = _build_units([s for s in spans if _is_guide(s.layer)])
-        panels = _derive_panels(page, drawings, guides, warnings)
         pr_drawings = [d for d in drawings if is_print(d.get("layer") or "")]
+        panel_warn: list[str] = []
+        panels = _derive_panels(page, drawings, guides, panel_warn)
+        if len(panels) == 1 and panels[0].name == "Page":  # no panel layer: read the layout instead
+            shaped = _panels_from_shapes(page.rect, pr_drawings, design, panel_warn)
+            panels = shaped or _single_label_panel(page.rect, design, panel_warn)
+            panel_warn = [w for w in panel_warn if "whole page as a single panel" not in w]
+            # captions / proof notes / text outside every panel are dieline annotations, not art
+            labels, notes = _annotation_units(design, panels if shaped else [])
+            if not shaped:
+                notes = [u for u in notes if u in labels or _NOT_FOR_PRINT_RE.search(u.text)]
+            if shaped:
+                _apply_panel_labels(panels, labels, panel_warn)
+            if notes:
+                drop = {id(u) for u in notes}
+                design = [u for u in design if id(u) not in drop]
+                panel_warn.append("Ignored as non-printing annotation: " + "; ".join(
+                    repr(_norm(u.text)[:50]) for u in notes))
+        warnings += panel_warn
         opaques = _opaque_fills(pr_drawings)
         design_fills = [pymupdf.Rect(d["rect"]) for d in pr_drawings
                         if d.get("fill") is not None
@@ -615,31 +921,44 @@ def parse_artwork(pdf_path: str | Path) -> ArtworkModel:
                 _union(u.bbox for u in grp), max((u.main.font for u in grp), key=[x.main.font for x in grp].count), None,
                 grp[0].main.layer or None, lines)
             fop_all += grp
-    # ---- everything else: one element per text object
+    # ---- barcode: the 'UPC A' layer, else bars drawn as plain vector art (+ their digits)
+    upc_rects = [pymupdf.Rect(d["rect"]) for d in drawings if d.get("layer") == BARCODE_LAYER]
+    for r in upc_rects:
+        add("UPC-A barcode", "barcode", "barcode", r, None, None, BARCODE_LAYER)
     used = {id(u) for u in nf_units} | {id(u) for u in fop_all}
-    for u in visible_units:
-        if id(u) in used:
-            continue
+    if not upc_rects:
+        for r in _barcode_rects(pr_drawings):
+            zone = r + (-20, -4, 20, 16)
+            digits = [u for u in visible_units if id(u) not in used and re.fullmatch(r"[\d\s]+", u.text)
+                      and zone.contains(pymupdf.Point(_center(u.bbox)))]
+            used |= {id(u) for u in digits}
+            digits.sort(key=lambda u: u.bbox.x0)
+            box = _union([r] + [u.bbox for u in digits])
+            label = "Barcode" + (f" {' '.join(u.text.strip() for u in digits)}" if digits else "")
+            add(label, "barcode", "barcode", box, None, None, None)
+            upc_rects.append(box)
+    # ---- everything else: one element per text block
+    for u in _merge_blocks([u for u in visible_units if id(u) not in used]):
         m = u.main
         role = _role(u.text, m.font, m.size)
         bbox = _badge_rect(u, design_fills) if role == "claim_badge" else u.bbox
         add(u.text, "text", role, bbox, m.font, m.size, m.layer or None, u.lines)
 
     qty = [e for e in drafts if e.role == "net_quantity"]
-    if len(qty) > 1:
+    # the same declaration printed on several panels: every one is a real occurrence
+    amounts = {_qty_amount(e.text) for e in qty}
+    if len(qty) > 1 and (None in amounts or len(amounts) > 1):
         for e in qty:
             e.role = "net_quantity_candidate"
         warnings.append(f"{len(qty)} net-quantity candidates ({', '.join(repr(e.text) for e in qty)}): "
                         "cannot tell which is the pack net quantity")
 
-    # ---- barcode (UPC A layer)
-    upc_rects = [pymupdf.Rect(d["rect"]) for d in drawings if d.get("layer") == BARCODE_LAYER]
-    for r in upc_rects:
-        add("UPC-A barcode", "barcode", "barcode", r, None, None, BARCODE_LAYER)
+    _context_roles(drafts, panels)
 
     logo_layer = next((d["layer"] for d in pr_drawings if d.get("layer")), None)
     # ---- logos: clusters of DESIGN vector drawings (excluding backgrounds / barcode artwork)
-    for r, n in _drawing_clusters([d for d in pr_drawings if d.get("layer") != BARCODE_LAYER]):
+    for r, n in _drawing_clusters([d for d in pr_drawings if d.get("layer") != BARCODE_LAYER
+                                   and not any(pymupdf.Rect(d["rect"]).intersects(b) for b in upc_rects)]):
         if n >= 10 and 25 <= r.width <= 220 and 25 <= r.height <= 220 \
                 and not any(r.intersects(b) for b in upc_rects):
             add("logo/mark (unlabelled)", "logo", "other", r, None, None, logo_layer)

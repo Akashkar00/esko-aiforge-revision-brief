@@ -265,7 +265,8 @@ def test_llm_keep_action_dropped_and_unexpected_not_coerced(monkeypatch):
     monkeypatch.setattr(ep.llm, "call_structured", lambda *a, **k: res)
     out = extract_changes(EMAIL, use_llm=True)
     assert out.extractor == "llm" and [c.element for c in out.changes] == ["Net quantity"]
-    assert any("Barcode" in u for u in out.unclear_points)
+    # a 'keep' is a constraint on the brief, not an unclear point that becomes a question
+    assert [k.target or k.element for k in out.keep] == ["Barcode"] and not out.unclear_points
     with pytest.raises(ValueError):  # unexpected action is rejected by the schema, not coerced
         ep._LLMChange(element="x", action="delete", current_value_hint=None, new_value=None,
                       source_quote="q", confidence=1, notes=None)

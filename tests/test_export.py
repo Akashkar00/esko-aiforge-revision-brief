@@ -164,7 +164,7 @@ def test_ui_essential_answers_land_on_brief_and_decisions_persist(app):
     assert not at.exception
     brief = at.session_state["brief"]
     essential = [q for q in brief.questions if q.essential and not q.answer]
-    assert [q.id for q in essential] == ["Q_DATE_SYRUP", "Q_CARTON"]
+    assert [q.id for q in essential] == ["Q_DATE_SYRUP", "Q_CARTON", "Q_SERVING"]
     run_id = at.session_state["run_id"]
     # answer the carton question only; defaults must NOT be sent back as user answers
     carton = next(q for q in essential if q.id == "Q_CARTON")
@@ -235,15 +235,15 @@ def test_ui_change_an_auto_answer(app):
     at.sidebar.button[0].click().run()
     _goto(at, "2 · Your decisions")
     brief = at.session_state["brief"]
-    q = next(x for x in brief.questions if x.id == "Q_SERVING")
+    q = next(x for x in brief.questions if x.id == "Q_NAS")
     assert q.answered_by == "auto" and not q.essential
-    keep85 = next(o for o in q.options if "keep current" in o)
+    keep = next(o for o in q.options if o.startswith("Keep"))
     run_id = at.session_state["run_id"]
-    at.radio(key=f"qa_{run_id}_Q_SERVING").set_value(keep85).run()
+    at.radio(key=f"qa_{run_id}_Q_NAS").set_value(keep).run()
     next(b for b in at.button if b.label == "Apply and update the brief").click().run()
     assert not at.exception
-    assert at.session_state["answers"] == {"Q_SERVING": keep85}
+    assert at.session_state["answers"] == {"Q_NAS": keep}
     nb = at.session_state["brief"]
-    assert "about 7" in next(r for r in nb.rows if r.key == "D2").new_value
-    assert next(x for x in nb.questions if x.id == "Q_SERVING").answered_by == "user"
+    assert next(r for r in nb.rows if r.key == "D6").compliance_risk
+    assert next(x for x in nb.questions if x.id == "Q_NAS").answered_by == "user"
     assert next(x for x in nb.questions if x.id == "Q_FOP").answered_by == "auto"

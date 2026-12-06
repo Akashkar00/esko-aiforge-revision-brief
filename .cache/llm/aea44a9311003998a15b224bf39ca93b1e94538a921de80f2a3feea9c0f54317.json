@@ -1,0 +1,70 @@
+{
+  "impacts": [
+    {
+      "title": "Servings per container: Update from about 2 to about 3",
+      "element_ids": [
+        "el_001"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Change 'about 2 servings per container' to 'about 3 servings per container'.",
+      "why": "A 750 mL volume divided by the 240 mL serving size equals approximately 3.1 servings.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Serving callout: Update 'Serves 2' to match new bottle size",
+      "element_ids": [
+        "el_003"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update 'Serves 2' to 'Serves 3' or remove the callout.",
+      "why": "The bottle volume increased from 500 mL to 750 mL, rendering the 'Serves 2' claim inaccurate.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Nutrition Facts: Recalculate Calories, Carbohydrate, and Sugars",
+      "element_ids": [
+        "el_001"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update the values for Calories, Total Carbohydrate, Total Sugars, and Added Sugars based on the new stevia formulation.",
+      "why": "Replacing cane sugar with non-nutritive stevia extract eliminates almost all of the 24 g added sugars and significantly reduces calories and carbohydrates.",
+      "confidence": 0.96
+    },
+    {
+      "title": "Net Quantity: Update US customary fluid ounce declaration",
+      "element_ids": [
+        "el_010"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the net contents line to '25.4 FL OZ (750 mL)'.",
+      "why": "US labeling regulations require both US customary units and metric units in the net quantity statement.",
+      "confidence": 0.97
+    },
+    {
+      "title": "Barcode: Allocate a new GTIN/UPC for the new size",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "documents",
+      "what_to_do": "Assign a new GTIN/UPC number rather than temporarily holding or reusing the old code.",
+      "why": "GS1 standard rules mandate a new GTIN when a package size changes by more than 20 percent.",
+      "confidence": 0.93
+    },
+    {
+      "title": "Packaging dieline: Resize label template for 750 mL container",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Request and apply the approved dieline and printable area specifications for the 750 mL bottle.",
+      "why": "The packaging dimensions change when increasing container capacity from 500 mL to 750 mL.",
+      "confidence": 0.92
+    },
+    {
+      "title": "Product specification: Update bill of materials and recipe records",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update internal finished goods master data, bill of materials (BOM), and specification sheets for the new formula and container volume.",
+      "why": "Manufacturing and regulatory records must stay aligned with the updated ingredient list and larger pack size.",
+      "confidence": 0.9
+    }
+  ]
+}

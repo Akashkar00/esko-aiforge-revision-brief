@@ -1,0 +1,83 @@
+{
+  "impacts": [
+    {
+      "title": "Allergen Statement: Remove milk allergen",
+      "element_ids": [
+        "el_007"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Change allergen statement to \"Contains: Peanuts.\" by removing \"Milk\".",
+      "why": "Whey protein isolate was the only milk-derived ingredient in the recipe and has been replaced by pea protein.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Net Quantity: Update ounce and gram declaration",
+      "element_ids": [
+        "el_019"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the net weight declaration from \"NET WT 1.76 OZ (50 g)\" to \"NET WT 1.59 OZ (45 g)\".",
+      "why": "The legal net quantity statement on the PDP must accurately reflect the new 45 g package weight.",
+      "confidence": 0.99
+    },
+    {
+      "title": "Nutrition Facts: Update serving size weight",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Update the serving size line in the Nutrition Facts panel from \"1 bar (50 g)\" to \"1 bar (45 g)\".",
+      "why": "Serving size gram weight must match the total net contents for a single-serving container.",
+      "confidence": 0.98
+    },
+    {
+      "title": "Nutrition Facts: Recalculate nutrient values and calories",
+      "element_ids": [
+        "el_009"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Recalculate and update calories and all macro/micronutrient values based on the new 45 g bar weight and pea protein formulation.",
+      "why": "Downsizing the bar and changing the protein source directly alters the nutritional profile per serving.",
+      "confidence": 0.95
+    },
+    {
+      "title": "Protein Claim: Verify front-of-pack protein value",
+      "element_ids": [
+        "el_012"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Verify whether the 45 g bar still provides 10 g of protein and update or remove the \"10g Protein\" claim if the new yield is lower.",
+      "why": "A 10% weight reduction combined with an ingredient swap may reduce total protein below the advertised 10 g claim.",
+      "confidence": 0.9
+    },
+    {
+      "title": "Barcode: Assign new UPC / GTIN",
+      "element_ids": [
+        "el_015",
+        "el_016",
+        "el_017",
+        "el_018"
+      ],
+      "scope": "artwork",
+      "what_to_do": "Replace the UPC barcode numbers and barcode graphic with the newly assigned GTIN.",
+      "why": "GS1 standard rules require a new UPC when a product undergoes a net weight change.",
+      "confidence": 0.85
+    },
+    {
+      "title": "Carton: Verify dieline and pack fit",
+      "element_ids": [],
+      "scope": "carton",
+      "what_to_do": "Assess whether the carton dimensions need to decrease to accommodate the smaller 45 g bar.",
+      "why": "Reducing product weight by 10% can cause slack fill or excess headspace inside the primary carton.",
+      "confidence": 0.75
+    },
+    {
+      "title": "Product Specification: Update technical documents",
+      "element_ids": [],
+      "scope": "documents",
+      "what_to_do": "Update the product specification, bill of materials (BOM), and QA content records to reflect 45 g weight and pea protein.",
+      "why": "Internal QA and enterprise resource systems must match commercial packaging specifications.",
+      "confidence": 0.95
+    }
+  ]
+}
